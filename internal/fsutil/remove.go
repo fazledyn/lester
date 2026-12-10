@@ -147,8 +147,13 @@ func (m *remover) remove(ctx context.Context, p string, fi fs.FileInfo, keep boo
 		return nil
 	}
 
+	// Sockets, pipes and devices belong to running programs: never removed.
+	if fi.Mode()&(fs.ModeSocket|fs.ModeNamedPipe|fs.ModeDevice|fs.ModeCharDevice) != 0 {
+		m.r.Skipped++
+		return nil
+	}
 	// File, symlink, junction or other non-directory.
-	if m.o.OlderThan > 0 && fi.Mode().IsRegular() && m.o.Now.Sub(fi.ModTime()) < m.o.OlderThan {
+	if m.o.OlderThan > 0 && m.o.Now.Sub(fi.ModTime()) < m.o.OlderThan {
 		m.r.Skipped++
 		return nil
 	}

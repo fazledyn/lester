@@ -2,6 +2,7 @@ package fsutil
 
 import (
 	"context"
+	"net"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -171,5 +172,26 @@ func TestSafeRemoveCancel(t *testing.T) {
 	r := SafeRemove(ctx, tr.guard(), tr.home, tr.p("cache"), RemoveOpts{})
 	if !exists(tr.p("cache/a")) || len(r.Errors) == 0 {
 		t.Fatalf("%+v", r)
+	}
+}
+
+func TestSafeRemoveKeepsSockets(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("no unix sockets")
+	}
+	tr := newTree(t)
+	os.MkdirAll(tr.p("tmp"), 0o755)
+	// Socket paths are limited to ~104 bytes; use a short relative name.
+	wd, _ := os.Getwd()
+	defer os.Chdir(wd)
+	os.Chdir(tr.p("tmp"))
+	l, err := net.Listen("unix", "s.sock")
+	if err != nil {
+		t.Skip("cannot create socket:", err)
+	}
+	defer l.Close()
+	SafeRemove(context.Background(), tr.guard(), tr.home, tr.p("tmp"), RemoveOpts{KeepTop: true})
+	if !exists(tr.p("tmp/s.sock")) {
+		t.Fatal("removed a socket")
 	}
 }

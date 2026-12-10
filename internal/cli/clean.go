@@ -1,0 +1,330 @@
+package cli
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"os"
+	"os/signal"
+	"strings"
+
+	"github.com/fazledyn/lester/internal/catalog"
+	"github.com/fazledyn/lester/internal/cleaner"
+	"github.com/fazledyn/lester/internal/units"
+	"github.com/spf13/cobra"
+)
+
+type cleanFlags struct {
+	only       []string
+	categories []string
+	allSafe    bool
+	aggressive bool
+	noElevate  bool
+}
+
+func newCleanCmd(g *globals) *cobra.Command {
+	f := &cleanFlags{}
+	cmd := &cobra.Command{
+		Use:   "clean",
+		Short: "Find and remove caches, logs, trash and other reclaimable files",
+		Long: `Scan this machine for reclaimable space, show what was found, and delete the
+selected items after you confirm.
+
+Items are rated safe (selected by default), moderate (costs a re-download or
+rebuild; selected with --aggressive) or advanced (system-level; only with --only).
+Items marked "admin" need administrator rights and are never selected by default.
+Deletion is permanent: use --dry-run first if in doubt.`,
+		Example: `  lester clean --dry-run                   preview, delete nothing
+  lester clean                             scan, review, confirm, clean
+  lester clean --all-safe --yes            clean every safe item without asking
+  lester clean --aggressive                also select moderate items
+  lester clean --only dev.npm,dev.pip      clean just these (see 'lester targets')
+  lester clean --category browsers --json  machine-readable output`,
+		Args: cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error { return runClean(cmd, g, f) },
+	}
+	fl := cmd.Flags()
+	fl.StringSliceVar(&f.only, "only", nil, "clean only these target IDs (comma-separated)")
+	fl.StringSliceVar(&f.categories, "category", nil, "limit to categories: "+categoryList())
+	fl.BoolVar(&f.allSafe, "all-safe", false, "select every safe item (the default selection), for scripts")
+	fl.BoolVar(&f.aggressive, "aggressive", false, "also select moderate items (Gradle, Maven, Cargo, Go modules, ...)")
+	fl.BoolVar(&f.noElevate, "no-elevate", false, "never include items that need administrator rights")
+	return cmd
+}
+
+func categoryList() string {
+	var s []string
+	for _, c := range catalog.Categories {
+		s = append(s, string(c.ID))
+	}
+	return strings.Join(s, ", ")
+}
+
+func runClean(cmd *cobra.Command, g *globals, f *cleanFlags) error {
+	out := cmd.OutOrStdout()
+	errOut := cmd.ErrOrStderr()
+	if err := validateCleanFlags(f); err != nil {
+		return err
+	}
+	s, err := openSession("clean")
+	if err != nil {
+		return err
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	defer stop()
+
+	eng := cleaner.New(s.info, s.guard, s.log)
+	eng.Aggressive = f.aggressive || s.cfg.PreselectModerate()
+
+	targets := catalog.For(s.info, s.cfg.Clean.DisabledTargets)
+	if len(f.only) > 0 {
+		targets = filterTargets(targets, func(t *catalog.Target) bool { return contains(f.only, t.ID) })
+	}
+	if len(f.categories) > 0 {
+		targets = filterTargets(targets, func(t *catalog.Target) bool { return contains(f.categories, string(t.Category)) })
+	}
+
+	showProgress := !g.JSON && isTerminal(os.Stderr)
+	done := 0
+	results := eng.Scan(ctx, targets, func(ev cleaner.Event) {
+		done++
+		if showProgress {
+			fmt.Fprintf(errOut, "\r\033[KScanning %d/%d  %s", done, len(targets), ev.Name)
+		}
+	})
+	if showProgress {
+		fmt.Fprint(errOut, "\r\033[K")
+	}
+	if ctx.Err() != nil {
+		return exitWith(ExitAborted, "interrupted")
+	}
+	applySelection(results, f, s.info.IsElevated)
+
+	sel, selBytes := selectedTotals(results)
+	if !g.JSON {
+		printResults(out, results)
+		fmt.Fprintf(out, "\nSelected: %d item(s), %s\n", len(sel), bytesOrUnknown(selBytes))
+	}
+	if len(sel) == 0 {
+		if g.JSON {
+			return writeJSON(out, cleanReport{Results: results})
+		}
+		fmt.Fprintln(out, "Nothing selected. Use --aggressive or --only <id> to choose more (IDs: lester targets).")
+		return nil
+	}
+
+	if !g.DryRun && !g.Yes {
+		if !isTerminal(os.Stdin) || g.JSON {
+			return exitWith(ExitAborted, "not confirmed: pass --yes to clean without a prompt, or --dry-run to preview")
+		}
+		if !confirm(out, os.Stdin, fmt.Sprintf("Permanently delete %d item(s), %s? [y/N] ", len(sel), bytesOrUnknown(selBytes))) {
+			fmt.Fprintln(out, "Cancelled. Nothing was deleted.")
+			return exitWith(ExitAborted, "cancelled")
+		}
+	}
+
+	outcomes := eng.Clean(ctx, results, g.DryRun, func(ev cleaner.Event) {
+		if showProgress {
+			fmt.Fprintf(errOut, "\r\033[KCleaning  %s", ev.Name)
+		}
+	})
+	if showProgress {
+		fmt.Fprint(errOut, "\r\033[K")
+	}
+	rep := cleanReport{Results: results, Outcomes: outcomes, DryRun: g.DryRun, Log: s.log.Path()}
+	failed := false
+	for _, o := range outcomes {
+		if o.Freed > 0 {
+			rep.Freed += o.Freed
+		}
+		failed = failed || o.Status == "FAILED"
+	}
+	if g.JSON {
+		if err := writeJSON(out, rep); err != nil {
+			return err
+		}
+	} else {
+		printOutcomes(out, rep)
+		if s.info.IsWSL && !g.DryRun && rep.Freed > 0 {
+			distro := s.info.WSLDistro
+			if distro == "" {
+				distro = "<distro>"
+			}
+			fmt.Fprintf(out, "\n"+catalog.WSLHint+"\n", distro)
+		}
+	}
+	if failed {
+		return &exitError{code: ExitPartial, err: fmt.Errorf("some items could not be cleaned (see above)")}
+	}
+	return nil
+}
+
+func validateCleanFlags(f *cleanFlags) error {
+	for _, id := range f.only {
+		if catalog.ByID(id) == nil {
+			return exitWith(ExitUsage, "unknown target %q (see 'lester targets')", id)
+		}
+	}
+	for _, c := range f.categories {
+		ok := false
+		for _, x := range catalog.Categories {
+			ok = ok || string(x.ID) == c
+		}
+		if !ok {
+			return exitWith(ExitUsage, "unknown category %q (one of: %s)", c, categoryList())
+		}
+	}
+	return nil
+}
+
+// applySelection adjusts the engine's preselection for explicit flags.
+func applySelection(results []*cleaner.Result, f *cleanFlags, elevated bool) {
+	for _, r := range results {
+		if len(f.only) > 0 {
+			r.Selected = !r.Hint && contains(f.only, r.ID)
+		}
+		if r.Root && (f.noElevate || (!elevated && len(f.only) == 0)) {
+			r.Selected = false
+		}
+	}
+}
+
+func selectedTotals(results []*cleaner.Result) ([]*cleaner.Result, int64) {
+	var sel []*cleaner.Result
+	var total int64
+	unknown := false
+	for _, r := range results {
+		if r.Selected {
+			sel = append(sel, r)
+			if r.Bytes < 0 {
+				unknown = true
+			} else {
+				total += r.Bytes
+			}
+		}
+	}
+	if unknown && total == 0 {
+		total = -1
+	}
+	return sel, total
+}
+
+func printResults(w io.Writer, results []*cleaner.Result) {
+	if len(results) == 0 {
+		fmt.Fprintln(w, "Nothing to clean was found.")
+		return
+	}
+	cat := ""
+	for _, r := range results {
+		if r.Category != cat {
+			cat = r.Category
+			fmt.Fprintf(w, "\n%s\n", catalog.Category(cat).Title())
+		}
+		mark := "[ ]"
+		if r.Selected {
+			mark = "[x]"
+		}
+		if r.Hint {
+			mark = " i "
+		}
+		var tags []string
+		if r.Risk != catalog.Safe && !r.Hint {
+			tags = append(tags, r.Risk.String())
+		}
+		if r.Root {
+			tags = append(tags, "admin")
+		}
+		if len(r.Running) > 0 {
+			tags = append(tags, "running: "+strings.Join(r.Running, ","))
+		}
+		if r.Partial {
+			tags = append(tags, "partly unreadable")
+		}
+		size := bytesOrUnknown(r.Bytes)
+		if r.Err != "" {
+			size = "-"
+			tags = append(tags, "error: "+r.Err)
+		}
+		fmt.Fprintf(w, "  %s %-28s %-40s %10s  %s\n", mark, r.ID, trunc(r.Name, 40), size, strings.Join(tags, ", "))
+	}
+}
+
+func printOutcomes(w io.Writer, rep cleanReport) {
+	verb := "Freed"
+	if rep.DryRun {
+		verb = "Would free"
+		fmt.Fprintln(w, "\nDry run: nothing was deleted.")
+	}
+	fmt.Fprintln(w)
+	for _, o := range rep.Outcomes {
+		fmt.Fprintf(w, "  %-8s %-28s %10s\n", o.Status, o.ID, bytesOrUnknown(o.Freed))
+		for i, e := range o.Errors {
+			if i == 3 {
+				fmt.Fprintf(w, "           ... and %d more (see the log)\n", len(o.Errors)-3)
+				break
+			}
+			fmt.Fprintf(w, "           %s\n", e)
+		}
+	}
+	fmt.Fprintf(w, "\n%s: %s\n", verb, units.Bytes(rep.Freed))
+	if rep.Log != "" {
+		fmt.Fprintf(w, "Log: %s\n", rep.Log)
+	}
+}
+
+type cleanReport struct {
+	Results  []*cleaner.Result `json:"results"`
+	Outcomes []cleaner.Outcome `json:"outcomes,omitempty"`
+	Freed    int64             `json:"freed"`
+	DryRun   bool              `json:"dry_run"`
+	Log      string            `json:"log,omitempty"`
+}
+
+func confirm(w io.Writer, r io.Reader, prompt string) bool {
+	fmt.Fprint(w, prompt)
+	line, _ := bufio.NewReader(r).ReadString('\n')
+	a := strings.ToLower(strings.TrimSpace(line))
+	return a == "y" || a == "yes"
+}
+
+func writeJSON(w io.Writer, v any) error {
+	enc := json.NewEncoder(w)
+	enc.SetIndent("", "  ")
+	return enc.Encode(v)
+}
+
+func bytesOrUnknown(n int64) string {
+	if n < 0 {
+		return "unknown"
+	}
+	return units.Bytes(n)
+}
+
+func trunc(s string, n int) string {
+	r := []rune(s)
+	if len(r) <= n {
+		return s
+	}
+	return string(r[:n-1]) + "…"
+}
+
+func contains(xs []string, s string) bool {
+	for _, x := range xs {
+		if x == s {
+			return true
+		}
+	}
+	return false
+}
+
+func filterTargets(ts []*catalog.Target, keep func(*catalog.Target) bool) []*catalog.Target {
+	var out []*catalog.Target
+	for _, t := range ts {
+		if keep(t) {
+			out = append(out, t)
+		}
+	}
+	return out
+}

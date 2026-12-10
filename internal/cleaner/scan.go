@@ -1,0 +1,333 @@
+// Package cleaner scans catalog targets on this machine and cleans the
+// selected ones (PLAN.md §8).
+package cleaner
+
+import (
+	"context"
+	"errors"
+	"io/fs"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/bmatcuk/doublestar/v4"
+	"github.com/fazledyn/lester/internal/catalog"
+	"github.com/fazledyn/lester/internal/fsutil"
+	"github.com/fazledyn/lester/internal/oplog"
+	"github.com/fazledyn/lester/internal/platform"
+	"github.com/fazledyn/lester/internal/safety"
+)
+
+// Candidate is one resolved path of a target.
+type Candidate struct {
+	Path string      `json:"path"`
+	Root string      `json:"-"` // deletion must stay strictly inside this
+	Size fsutil.Size `json:"size"`
+}
+
+// Result is what a scan found for one target.
+type Result struct {
+	Target     *catalog.Target `json:"-"`
+	ID         string          `json:"id"`
+	Name       string          `json:"name"`
+	Category   string          `json:"category"`
+	Risk       catalog.Risk    `json:"risk"`
+	Root       bool            `json:"needs_admin"`
+	Hint       bool            `json:"info_only"`
+	Bytes      int64           `json:"bytes"` // -1: unknown
+	Partial    bool            `json:"partial,omitempty"`
+	Candidates []Candidate     `json:"paths,omitempty"`
+	UsesCmd    bool            `json:"uses_command,omitempty"`
+	Running    []string        `json:"running,omitempty"`
+	Err        string          `json:"error,omitempty"`
+	Selected   bool            `json:"selected"`
+}
+
+// Engine scans and cleans.
+type Engine struct {
+	Info       *platform.Info
+	Guard      *safety.Guard
+	Log        *oplog.Log
+	Aggressive bool          // preselect Moderate targets too
+	Timeout    time.Duration // per-target sizing limit
+	// Exec runs a command; replaceable in tests.
+	Exec func(ctx context.Context, argv ...string) (string, error)
+	// Running lists running process names; replaceable in tests.
+	Running func(ctx context.Context) map[string]bool
+}
+
+// New returns an Engine with real command execution.
+func New(info *platform.Info, g *safety.Guard, log *oplog.Log) *Engine {
+	return &Engine{Info: info, Guard: g, Log: log, Timeout: 60 * time.Second, Exec: runCommand, Running: runningProcesses}
+}
+
+func runCommand(ctx context.Context, argv ...string) (string, error) {
+	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
+	cmd.Env = append(os.Environ(), "LC_ALL=C")
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		msg := strings.TrimSpace(string(out))
+		if len(msg) > 300 {
+			msg = msg[len(msg)-300:]
+		}
+		if msg != "" {
+			return string(out), &cmdError{argv: argv, err: err, out: msg}
+		}
+		return string(out), err
+	}
+	return string(out), nil
+}
+
+type cmdError struct {
+	argv []string
+	err  error
+	out  string
+}
+
+func (e *cmdError) Error() string {
+	return strings.Join(e.argv, " ") + ": " + e.err.Error() + ": " + e.out
+}
+
+func (e *Engine) env(t *catalog.Target, dry bool, cands []Candidate) *catalog.Env {
+	return &catalog.Env{
+		Info: e.Info, Guard: e.Guard, DryRun: dry, Log: e.Log, Exec: e.Exec,
+		Remove: func(ctx context.Context) (int64, error) {
+			freed, _ := e.removeCandidates(ctx, t, cands, dry)
+			return freed, nil
+		},
+	}
+}
+
+// Resolve expands a target's patterns into existing paths. The error is
+// the first I/O problem met (typically permission denied); matches found
+// despite it are still returned.
+func (e *Engine) Resolve(t *catalog.Target) ([]Candidate, error) {
+	var firstErr error
+	var out []Candidate
+	seen := map[string]bool{}
+	var excl []string
+	for _, x := range t.Exclude {
+		if p, ok := e.Info.Expand(x); ok {
+			excl = append(excl, p)
+		}
+	}
+	for _, raw := range t.PathsFor(e.Info.OS) {
+		pat, ok := e.Info.Expand(raw)
+		if !ok {
+			continue
+		}
+		root := patternRoot(pat)
+		matches, err := doublestar.FilepathGlob(pat, doublestar.WithNoFollow(), doublestar.WithFailOnIOErrors())
+		if err != nil {
+			if firstErr == nil {
+				firstErr = err
+			}
+			// Retry ignoring unreadable directories to keep what is reachable.
+			if matches, err = doublestar.FilepathGlob(pat, doublestar.WithNoFollow()); err != nil {
+				continue
+			}
+		}
+		for _, m := range matches {
+			m = filepath.Clean(m)
+			if seen[m] || under(m, excl) {
+				continue
+			}
+			seen[m] = true
+			out = append(out, Candidate{Path: m, Root: root})
+		}
+	}
+	return out, firstErr
+}
+
+// accessError turns a resolve error into advice for the user.
+func (e *Engine) accessError(t *catalog.Target, err error) string {
+	if !errors.Is(err, fs.ErrPermission) {
+		return err.Error()
+	}
+	switch {
+	case t.Root && !e.Info.IsElevated:
+		return "permission denied (needs admin)"
+	case e.Info.OS == "darwin":
+		return "macOS blocked access: give your terminal Full Disk Access (System Settings > Privacy & Security)"
+	}
+	return "permission denied"
+}
+
+// patternRoot is the directory a pattern's matches must stay inside: the
+// static part before the first glob segment, or the parent of a literal.
+func patternRoot(pat string) string {
+	if !strings.ContainsAny(pat, "*?[{") {
+		return filepath.Dir(pat)
+	}
+	b, _ := doublestar.SplitPattern(filepath.ToSlash(pat))
+	return filepath.Clean(filepath.FromSlash(b))
+}
+
+func under(p string, dirs []string) bool {
+	for _, d := range dirs {
+		if p == d || strings.HasPrefix(p, d+string(filepath.Separator)) {
+			return true
+		}
+	}
+	return false
+}
+
+// Event reports scan or clean progress.
+type Event struct {
+	ID    string
+	Name  string
+	Done  bool
+	Bytes int64
+}
+
+// Scan resolves and sizes targets in parallel. progress may be nil.
+func (e *Engine) Scan(ctx context.Context, targets []*catalog.Target, progress func(Event)) []*Result {
+	// Resolve everything first so overlaps can be removed before sizing.
+	results := make([]*Result, len(targets))
+	claimed := map[string]bool{}
+	var specific []string
+	for i, t := range targets {
+		r := &Result{Target: t, ID: t.ID, Name: t.Name, Category: string(t.Category), Risk: t.Risk, Root: t.Root, Hint: t.Hint}
+		r.UsesCmd = t.UsesCmd(e.Info)
+		if !t.Generic {
+			var kept []Candidate
+			cands, err := e.Resolve(t)
+			e.noteResolveErr(r, err, len(cands))
+			for _, c := range cands {
+				if !claimed[c.Path] {
+					claimed[c.Path] = true
+					kept = append(kept, c)
+					specific = append(specific, c.Path)
+				}
+			}
+			r.Candidates = kept
+		}
+		results[i] = r
+	}
+	for _, r := range results {
+		if !r.Target.Generic {
+			continue
+		}
+		cands, err := e.Resolve(r.Target)
+		e.noteResolveErr(r, err, len(cands))
+		for _, c := range cands {
+			if !claimed[c.Path] && !containsAny(c.Path, specific) {
+				claimed[c.Path] = true
+				r.Candidates = append(r.Candidates, c)
+			}
+		}
+	}
+
+	running := e.Running(ctx)
+	sem := make(chan struct{}, max(4, runtime.NumCPU()))
+	var wg sync.WaitGroup
+	var mu sync.Mutex
+	for _, r := range results {
+		wg.Add(1)
+		go func(r *Result) {
+			defer wg.Done()
+			sem <- struct{}{}
+			defer func() { <-sem }()
+			e.size(ctx, r)
+			r.Running = whichRunning(running, r.Target.Processes)
+			r.Selected = e.preselect(r)
+			if progress != nil {
+				mu.Lock()
+				progress(Event{ID: r.ID, Name: r.Name, Done: true, Bytes: r.Bytes})
+				mu.Unlock()
+			}
+		}(r)
+	}
+	wg.Wait()
+
+	// Keep only targets with something to clean (or worth showing).
+	var out []*Result
+	for _, r := range results {
+		if r.Bytes != 0 || r.Err != "" {
+			out = append(out, r)
+		}
+	}
+	sort.SliceStable(out, func(i, j int) bool { return catIndex(out[i].Category) < catIndex(out[j].Category) })
+	return out
+}
+
+func (e *Engine) noteResolveErr(r *Result, err error, found int) {
+	if err == nil {
+		return
+	}
+	if found == 0 {
+		r.Err = e.accessError(r.Target, err)
+	} else {
+		r.Partial = true
+	}
+}
+
+func containsAny(dir string, paths []string) bool {
+	for _, p := range paths {
+		if p == dir || strings.HasPrefix(p, dir+string(filepath.Separator)) {
+			return true
+		}
+	}
+	return false
+}
+
+func catIndex(c string) int {
+	for i, x := range catalog.Categories {
+		if string(x.ID) == c {
+			return i
+		}
+	}
+	return len(catalog.Categories)
+}
+
+func (e *Engine) size(ctx context.Context, r *Result) {
+	t := r.Target
+	ctx, cancel := context.WithTimeout(ctx, e.Timeout)
+	defer cancel()
+	if r.Err != "" {
+		return
+	}
+	if t.Size != nil {
+		n, err := t.Size(ctx, e.env(t, true, r.Candidates))
+		if err != nil {
+			r.Err = err.Error()
+		}
+		r.Bytes = n
+		return
+	}
+	opts := fsutil.SizeOpts{OlderThan: t.OlderThan}
+	for i := range r.Candidates {
+		s, err := fsutil.DirSize(ctx, r.Candidates[i].Path, opts)
+		r.Candidates[i].Size = s
+		r.Bytes += s.OnDisk
+		if err != nil {
+			r.Partial = true
+			break
+		}
+	}
+	if len(r.Candidates) == 0 && (t.Run != nil || (r.UsesCmd && len(t.PathsFor(e.Info.OS)) == 0)) {
+		r.Bytes = -1 // command-only target: size unknown until it runs
+	}
+	if r.Bytes == 0 && len(r.Candidates) > 0 {
+		r.Candidates = nil
+	}
+}
+
+func (e *Engine) preselect(r *Result) bool {
+	t := r.Target
+	if !t.Preselected(e.Aggressive) || r.Err != "" || len(r.Running) > 0 {
+		return false
+	}
+	if t.Root && !e.Info.IsElevated {
+		return false // admin items are opt-in
+	}
+	if t.CmdOnly && !r.UsesCmd {
+		return false
+	}
+	return true
+}
