@@ -2,7 +2,7 @@ package tui
 
 import (
 	"os"
-	"strings"
+	"runtime"
 
 	"charm.land/lipgloss/v2"
 )
@@ -55,8 +55,11 @@ var asciiGlyphs = glyphs{
 // and when the user asks for it.
 func pickGlyphs(forceASCII bool) glyphs {
 	term := os.Getenv("TERM")
-	legacyConsole := os.Getenv("WT_SESSION") == "" && os.Getenv("TERM_PROGRAM") == "" &&
-		strings.EqualFold(os.Getenv("OS"), "Windows_NT") && term == ""
+	// The classic Windows console host (conhost) with its default fonts lacks
+	// box-drawing and braille glyphs. Windows Terminal sets WT_SESSION, VS
+	// Code sets TERM_PROGRAM, and mintty/Git Bash set TERM.
+	legacyConsole := runtime.GOOS == "windows" && os.Getenv("WT_SESSION") == "" &&
+		os.Getenv("TERM_PROGRAM") == "" && term == "" && os.Getenv("ConEmuANSI") != "ON"
 	if forceASCII || term == "dumb" || legacyConsole {
 		return asciiGlyphs
 	}

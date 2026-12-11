@@ -116,7 +116,11 @@ func TestWSLDeniesWindowsDrives(t *testing.T) {
 	}
 	info := platform.Fake("linux", "/home/u", nil)
 	info.IsWSL = true
-	mustRefuse(t, New(info, nil).checkLexical("/mnt/c/Users/u/AppData/Local/Temp/x"), "/mnt/c")
+	err := New(info, nil).checkLexical("/mnt/c/Users/u/AppData/Local/Temp/x")
+	mustRefuse(t, err, "/mnt/c")
+	if err == nil || !strings.Contains(err.Error(), "lester.exe") {
+		t.Errorf("want a WSL-specific reason, got %v", err)
+	}
 }
 
 func TestWhitelist(t *testing.T) {

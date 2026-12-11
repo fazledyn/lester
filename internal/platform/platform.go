@@ -21,6 +21,7 @@ type Info struct {
 	Distro     string   `json:"distro,omitempty"`        // os-release ID
 	DistroLike string   `json:"distro_family,omitempty"` // debian, fedora, arch, suse, alpine, other
 	PkgMgrs    []string `json:"package_managers"`
+	Systemd    bool     `json:"systemd,omitempty"` // systemd is PID 1 (linux)
 	IsElevated bool     `json:"elevated"`
 	CanElevate bool     `json:"can_elevate"`
 	Home       string   `json:"home"`
@@ -136,4 +137,14 @@ func userHome() string {
 		return ""
 	}
 	return h
+}
+
+// IsWindowsDrive reports a path on a Windows drive mounted inside WSL
+// (/mnt/c/...). Lester reads such paths but never deletes from them.
+func (i *Info) IsWindowsDrive(path string) bool {
+	if !i.IsWSL || !strings.HasPrefix(path, "/mnt/") || len(path) < 6 {
+		return false
+	}
+	c := path[5]
+	return ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')) && (len(path) == 6 || path[6] == '/')
 }

@@ -94,7 +94,7 @@ func runAnalyze(cmd *cobra.Command, g *globals, f *analyzeFlags, info *platform.
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
 
-	showProgress := !g.JSON && isTerminal(os.Stderr)
+	showProgress := !g.JSON && g.vt && isTerminal(os.Stderr)
 	opt := analyzer.Options{CrossMounts: f.crossMounts, TopFiles: max(f.files, 1)}
 	if showProgress {
 		opt.Progress = func(p analyzer.Progress) {
@@ -128,6 +128,9 @@ func runAnalyze(cmd *cobra.Command, g *globals, f *analyzeFlags, info *platform.
 	fmt.Fprintln(out)
 	if interrupted {
 		fmt.Fprintln(out, "Interrupted: totals are partial.")
+	}
+	if info.IsWindowsDrive(abs) {
+		fmt.Fprintln(out, "Note: this is a Windows drive seen from WSL. Scanning it is slow, and Lester will not delete here;\nrun lester.exe on Windows to clean it.")
 	}
 	fmt.Fprintln(out)
 	printTree(out, r, r.Size, f.depth, f.top, "")

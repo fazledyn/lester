@@ -105,7 +105,7 @@ func runClean(cmd *cobra.Command, g *globals, f *cleanFlags) error {
 		targets = filterTargets(targets, func(t *catalog.Target) bool { return contains(f.categories, string(t.Category)) })
 	}
 
-	showProgress := !g.JSON && isTerminal(os.Stderr)
+	showProgress := !g.JSON && g.vt && isTerminal(os.Stderr)
 	done := 0
 	results := eng.Scan(ctx, targets, func(ev cleaner.Event) {
 		done++

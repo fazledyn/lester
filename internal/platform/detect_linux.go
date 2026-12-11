@@ -15,6 +15,9 @@ func detectOS(i *Info) {
 	i.Distro = osr["ID"]
 	i.DistroLike = distroFamily(osr["ID"], osr["ID_LIKE"])
 	i.IsWSL, i.WSLDistro = detectWSL(i.Getenv)
+	if fi, err := os.Stat("/run/systemd/system"); err == nil && fi.IsDir() {
+		i.Systemd = true
+	}
 	i.IsElevated = isElevated()
 	i.CanElevate = i.Has("sudo")
 	for _, b := range []string{"apt-get", "dnf", "yum", "pacman", "zypper", "apk", "snap", "flatpak", "brew", "nix"} {

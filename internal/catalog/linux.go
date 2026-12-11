@@ -93,6 +93,7 @@ func linuxTargets() []*Target {
 			ID: "linux.journal", Category: Logs, Name: "Systemd journal (older than 14 days)", Risk: Safe, OS: lin, Root: true,
 			Help:     "journalctl --vacuum-time=14d. Size shown is the whole journal.",
 			Requires: []string{"journalctl"},
+			Systemd:  true, // without systemd (WSL by default, Alpine, Void) there is no journal
 			Size:     journalSize,
 			Cmd:      [][]string{{"journalctl", "--vacuum-time=14d"}}, CmdOnly: true,
 		},

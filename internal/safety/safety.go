@@ -25,12 +25,13 @@ func refuse(path, why string) error {
 type Guard struct {
 	os         string
 	home       string
-	fold       bool     // case-insensitive file system semantics (darwin, windows)
-	bareRoots  []string // never deletable themselves
-	deny       []string // nothing at or below these...
-	allow      []string // ...unless at or below one of these
-	protected  []string // nothing at or below these
-	stdFolders []string // these folders themselves are protected
+	fold       bool              // case-insensitive file system semantics (darwin, windows)
+	bareRoots  []string          // never deletable themselves
+	deny       []string          // nothing at or below these...
+	denyWhy    map[string]string // friendlier reasons for some deny entries
+	allow      []string          // ...unless at or below one of these
+	protected  []string          // nothing at or below these
+	stdFolders []string          // these folders themselves are protected
 	whitelist  *Whitelist
 	resolve    func(string) (string, error) // filepath.EvalSymlinks; replaceable in tests
 	mountPoint func(string) bool
@@ -141,6 +142,9 @@ func (g *Guard) checkLexical(p string) error {
 	}
 	for _, d := range g.deny {
 		if g.within(p, d) && !g.allowed(p) {
+			if why := g.denyWhy[d]; why != "" {
+				return refuse(p, why)
+			}
 			return refuse(p, "is inside protected system location "+d)
 		}
 	}

@@ -32,7 +32,8 @@ type Result struct {
 	Status  string   `json:"status"` // REMOVED, DRYRUN, SKIPPED, FAILED
 	Freed   int64    `json:"freed"`  // on-disk bytes freed (or that would be)
 	Files   int64    `json:"files"`
-	Skipped int64    `json:"skipped"` // entries left in place (in use, too new, other device, no permission)
+	Skipped int64    `json:"skipped"`          // entries left in place (in use, too new, other device, no permission)
+	InUse   int64    `json:"in_use,omitempty"` // of those, files another program had open
 	Errors  []string `json:"errors,omitempty"`
 }
 
@@ -73,6 +74,9 @@ func SafeRemove(ctx context.Context, g *safety.Guard, allowedRoot, path string, 
 		r.Status = string(oplog.DryRun)
 	case r.Files == 0 && len(r.Errors) > 0:
 		r.Status = string(oplog.Failed)
+	case r.Files == 0 && r.InUse > 0:
+		r.Status = string(oplog.Skipped)
+		r.Errors = []string{fmt.Sprintf("%d file(s) in use by another program", r.InUse)}
 	case r.Files == 0 && r.Skipped > 0:
 		r.Status = string(oplog.Skipped)
 	default:
@@ -84,6 +88,9 @@ func SafeRemove(ctx context.Context, g *safety.Guard, allowedRoot, path string, 
 	detail := ""
 	if r.Skipped > 0 {
 		detail = fmt.Sprintf("%d entries kept", r.Skipped)
+		if r.InUse > 0 {
+			detail += fmt.Sprintf(", %d in use", r.InUse)
+		}
 	}
 	o.Log.Record(oplog.Status(r.Status), path, r.Freed, detail)
 	return r
@@ -99,6 +106,10 @@ type remover struct {
 
 func (m *remover) fail(p string, err error) {
 	m.r.Skipped++
+	if isInUse(err) {
+		m.r.InUse++ // expected (temp files, open caches): counted, not reported one by one
+		return
+	}
 	if len(m.r.Errors) < maxErrors {
 		m.r.Errors = append(m.r.Errors, fmt.Sprintf("%s: %v", p, err))
 	}

@@ -125,6 +125,7 @@ type Target struct {
 	Requires  []string // binaries that must exist for the target to apply
 	Processes []string // owners; if running, the target is not preselected
 	Distro    []string // linux distro families (debian, fedora, ...); empty = any
+	Systemd   bool     // needs a running systemd (journald, coredumps)
 }
 
 // AppliesTo reports whether t is relevant on this machine (before looking
@@ -137,6 +138,9 @@ func (t *Target) AppliesTo(i *platform.Info) bool {
 		return false
 	}
 	if len(t.OS) == 0 && t.Paths != nil && t.Paths[i.OS] == nil && t.Paths["*"] == nil && t.Cmd == nil && t.Run == nil {
+		return false
+	}
+	if t.Systemd && !i.Systemd {
 		return false
 	}
 	if len(t.Distro) > 0 && !contains(t.Distro, i.DistroLike) {

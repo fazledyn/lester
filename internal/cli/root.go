@@ -7,6 +7,7 @@ import (
 	"os"
 
 	"github.com/fazledyn/lester/internal/platform"
+	"github.com/fazledyn/lester/internal/termcap"
 	"github.com/fazledyn/lester/internal/tui"
 	"github.com/fazledyn/lester/internal/version"
 	"github.com/spf13/cobra"
@@ -30,6 +31,7 @@ type globals struct {
 	Debug     bool
 	AllowRoot bool
 	Plain     bool
+	vt        bool // escape sequences work on stderr (see termcap)
 }
 
 // exitError carries a specific exit code out of a command.
@@ -120,7 +122,8 @@ func newRoot(g *globals) *cobra.Command {
 
 // Execute runs the CLI and returns the process exit code.
 func Execute() int {
-	g := &globals{}
+	g := &globals{vt: termcap.EnableVT(os.Stderr)}
+	termcap.EnableVT(os.Stdout)
 	root := newRoot(g)
 	if err := root.Execute(); err != nil {
 		var ee *exitError

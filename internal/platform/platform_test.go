@@ -44,3 +44,17 @@ func TestDetect(t *testing.T) {
 		t.Fatalf("Detect: %+v", i)
 	}
 }
+
+func TestIsWindowsDrive(t *testing.T) {
+	i := Fake("linux", "/home/u", nil)
+	i.IsWSL = true
+	for p, want := range map[string]bool{"/mnt/c": true, "/mnt/c/Users/x": true, "/mnt/D/": true, "/mnt/wsl": false, "/mnt/cdrom": false, "/home/u": false} {
+		if got := i.IsWindowsDrive(p); got != want {
+			t.Errorf("%s: %v", p, got)
+		}
+	}
+	i.IsWSL = false
+	if i.IsWindowsDrive("/mnt/c") {
+		t.Error("not WSL")
+	}
+}

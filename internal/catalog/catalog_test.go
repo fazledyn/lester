@@ -118,3 +118,22 @@ firefox 126.0     4336   latest/stable  mozilla✓    disabled
 		t.Errorf("reclaimed %d", n)
 	}
 }
+
+func TestSystemdTargets(t *testing.T) {
+	info := platform.Fake("linux", "/home/u", nil, "journalctl")
+	has := func() bool {
+		for _, tg := range For(info, nil) {
+			if tg.ID == "linux.journal" {
+				return true
+			}
+		}
+		return false
+	}
+	if has() {
+		t.Error("journal offered without systemd")
+	}
+	info.Systemd = true
+	if !has() {
+		t.Error("journal missing with systemd")
+	}
+}

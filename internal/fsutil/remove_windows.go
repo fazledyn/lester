@@ -14,7 +14,7 @@ func removeOne(p string) error {
 	if err == nil || !os.IsPermission(err) {
 		return err
 	}
-	u, convErr := windows.UTF16PtrFromString(p)
+	u, convErr := windows.UTF16PtrFromString(LongPath(p))
 	if convErr != nil {
 		return err
 	}

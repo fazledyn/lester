@@ -10,7 +10,7 @@ import (
 // isMountPoint reports whether p is the root of a volume (including
 // volumes mounted on folders).
 func isMountPoint(p string) bool {
-	u, err := windows.UTF16PtrFromString(p)
+	u, err := windows.UTF16PtrFromString(fsutilLongPath(p))
 	if err != nil {
 		return false
 	}
@@ -20,4 +20,12 @@ func isMountPoint(p string) bool {
 	}
 	vol := strings.TrimSuffix(windows.UTF16ToString(buf), `\`)
 	return strings.EqualFold(filepath.Clean(vol), filepath.Clean(p))
+}
+
+// fsutilLongPath mirrors fsutil.LongPath (safety cannot import fsutil).
+func fsutilLongPath(p string) string {
+	if len(p) < 248 || strings.HasPrefix(p, `\\?\`) {
+		return p
+	}
+	return `\\?\` + p
 }

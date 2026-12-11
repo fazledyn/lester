@@ -15,6 +15,9 @@ func rules(g *Guard, info *platform.Info) {
 	if info.IsWSL {
 		// The Windows drives and WSL's own plumbing are never touched from inside WSL.
 		g.deny = append(g.deny, "/mnt", "/usr/lib/wsl", "/init")
+		g.denyWhy = map[string]string{
+			"/mnt": "is on a Windows drive; clean it with lester.exe from Windows",
+		}
 	}
 	h := info.Home
 	g.protected = append(g.protected,

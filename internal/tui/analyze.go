@@ -457,6 +457,9 @@ func (m *analyze) View(w, h int) string {
 		}
 		info = sMark.Render(fmt.Sprintf("%d marked (%s)", len(m.marks), size(mb))) + "  " + info
 	}
+	if m.d.Info.IsWindowsDrive(m.cur.Path()) {
+		info = sWarn.Render("Windows drive (read-only from WSL)") + "  " + info
+	}
 	if m.filter != "" || m.filtering {
 		info = sWarn.Render("filter: "+m.filter) + "  " + info
 	}
