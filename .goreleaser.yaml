@@ -1,0 +1,57 @@
+# GoReleaser configuration: builds Lester for every supported OS and
+# architecture and attaches the archives to a GitHub release.
+# Releases are created by .github/workflows/release.yml when a v* tag is
+# pushed. Test locally, without publishing anything, with: make snapshot
+version: 2
+
+project_name: lester
+
+before:
+  hooks:
+    - go mod verify
+
+builds:
+  - id: lester
+    main: ./cmd/lester
+    binary: lester
+    env:
+      - CGO_ENABLED=0
+    goos: [darwin, linux, windows]
+    goarch: [amd64, arm64]
+    flags:
+      - -trimpath
+    ldflags:
+      - -s -w
+      - -X github.com/fazledyn/lester/internal/version.Version={{ .Version }}
+      - -X github.com/fazledyn/lester/internal/version.Commit={{ .ShortCommit }}
+      - -X github.com/fazledyn/lester/internal/version.Date={{ .Date }}
+    mod_timestamp: "{{ .CommitTimestamp }}" # reproducible builds
+
+archives:
+  - id: lester
+    formats: [tar.gz]
+    format_overrides:
+      - goos: windows
+        formats: [zip]
+    name_template: "{{ .ProjectName }}_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
+    files:
+      - README.md
+      - LICENSE
+
+checksum:
+  name_template: checksums.txt
+  algorithm: sha256
+
+changelog:
+  use: github
+  sort: asc
+  filters:
+    exclude:
+      - "^docs:"
+      - "^test:"
+
+release:
+  # Releases start as drafts: review the notes and archives on GitHub, then
+  # publish by hand. Tags with a suffix (v0.2.0-rc.1) are marked pre-release.
+  draft: true
+  prerelease: auto

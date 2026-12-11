@@ -1,0 +1,63 @@
+# Builds and drafts a GitHub release when a version tag (v1.2.3) is pushed.
+# Nothing runs for ordinary commits.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Test (${{ matrix.os }})
+    strategy:
+      fail-fast: true
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.25.x" # latest patch of the Go version in go.mod
+      - run: go vet ./...
+      - run: go test ./...
+
+  checks:
+    name: Version and safety checks
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Tag matches the VERSION file
+        run: |
+          tag="${GITHUB_REF_NAME#v}"
+          file="$(tr -d '[:space:]' < VERSION)"
+          if [ "$tag" != "$file" ]; then
+            echo "::error::Tag $GITHUB_REF_NAME does not match VERSION ($file). Update VERSION, commit, then tag."
+            exit 1
+          fi
+      - name: Every deletion goes through the safety layer
+        run: make check-remove
+
+  release:
+    name: Build and draft release
+    needs: [test, checks]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write # create the release and upload archives
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # GoReleaser needs the history for the changelog
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.25.x" # latest patch of the Go version in go.mod
+      - uses: goreleaser/goreleaser-action@v6
+        with:
+          distribution: goreleaser
+          version: "~> v2"
+          args: release --clean
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

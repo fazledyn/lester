@@ -5,7 +5,7 @@ PKG     := github.com/fazledyn/lester/internal/version
 EXE     := $(shell go env GOEXE)
 LDFLAGS := -s -w -X $(PKG).Version=$(VERSION) -X $(PKG).Commit=$(COMMIT) -X $(PKG).Date=$(DATE)
 
-.PHONY: build test vet cross check-remove clean
+.PHONY: build test vet cross check-remove snapshot release-check clean
 build:
 	CGO_ENABLED=0 go build -trimpath -ldflags "$(LDFLAGS)" -o bin/lester$(EXE) ./cmd/lester
 
@@ -25,6 +25,14 @@ cross:
 	@for os in darwin linux windows; do for arch in amd64 arm64; do \
 		echo "$$os/$$arch"; CGO_ENABLED=0 GOOS=$$os GOARCH=$$arch go build -o /dev/null ./cmd/lester || exit 1; \
 	done; done
+
+# Build every release archive into dist/ without publishing anything.
+snapshot:
+	goreleaser release --snapshot --clean
+
+# Validate .goreleaser.yaml.
+release-check:
+	goreleaser check
 
 clean:
 	rm -rf bin dist
