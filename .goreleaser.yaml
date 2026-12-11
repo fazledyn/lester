@@ -27,16 +27,18 @@ builds:
       - -X github.com/fazledyn/lester/internal/version.Date={{ .Date }}
     mod_timestamp: "{{ .CommitTimestamp }}" # reproducible builds
 
+# Bare binaries, no archives. Names carry no version so that
+# releases/latest/download/<name> is a permanent link to the newest build:
+#   lester-mac-arm64  lester-mac-amd64
+#   lester-linux-arm64  lester-linux-amd64
+#   lester-win-arm64.exe  lester-win-amd64.exe
 archives:
   - id: lester
-    formats: [tar.gz]
-    format_overrides:
-      - goos: windows
-        formats: [zip]
-    name_template: "{{ .ProjectName }}_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
-    files:
-      - README.md
-      - LICENSE
+    formats: [binary]
+    name_template: >-
+      {{ .ProjectName }}-
+      {{- if eq .Os "darwin" }}mac{{ else if eq .Os "windows" }}win{{ else }}{{ .Os }}{{ end }}-
+      {{- .Arch }}
 
 checksum:
   name_template: checksums.txt
