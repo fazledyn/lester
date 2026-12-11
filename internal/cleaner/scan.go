@@ -57,18 +57,38 @@ type Engine struct {
 	Timeout    time.Duration // per-target sizing limit
 	// Exec runs a command; replaceable in tests.
 	Exec func(ctx context.Context, argv ...string) (string, error)
+	// ExecUser runs a command as the user who invoked sudo (Unix).
+	ExecUser func(ctx context.Context, argv ...string) (string, error)
 	// Running lists running process names; replaceable in tests.
 	Running func(ctx context.Context) map[string]bool
+	// Elevate cleans admin-only targets in an elevated helper. nil means
+	// such targets are skipped with instructions.
+	Elevate func(ctx context.Context, ids []string, dry bool) ([]Outcome, error)
 }
 
 // New returns an Engine with real command execution.
 func New(info *platform.Info, g *safety.Guard, log *oplog.Log) *Engine {
-	return &Engine{Info: info, Guard: g, Log: log, Timeout: 60 * time.Second, Exec: runCommand, Running: runningProcesses}
+	return &Engine{Info: info, Guard: g, Log: log, Timeout: 60 * time.Second, Exec: runCommand, ExecUser: RunAsInvokingUser, Running: runningProcesses}
 }
 
 func runCommand(ctx context.Context, argv ...string) (string, error) {
+	return runCommandAs(ctx, false, argv...)
+}
+
+// RunAsInvokingUser runs a command as the user who started `sudo lester`,
+// so user-level tools (npm, brew, go) act on that user's files, not root's.
+func RunAsInvokingUser(ctx context.Context, argv ...string) (string, error) {
+	return runCommandAs(ctx, true, argv...)
+}
+
+func runCommandAs(ctx context.Context, asUser bool, argv ...string) (string, error) {
 	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
 	cmd.Env = append(os.Environ(), "LC_ALL=C")
+	if asUser {
+		if err := dropToInvokingUser(cmd); err != nil {
+			return "", err
+		}
+	}
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		msg := strings.TrimSpace(string(out))
@@ -93,9 +113,18 @@ func (e *cmdError) Error() string {
 	return strings.Join(e.argv, " ") + ": " + e.err.Error() + ": " + e.out
 }
 
+// execFor picks how a target's commands run: admin targets as the current
+// (elevated) user, everything else as the invoking user when under sudo.
+func (e *Engine) execFor(t *catalog.Target) func(context.Context, ...string) (string, error) {
+	if !t.Root && e.Info.IsElevated && underSudo() && e.ExecUser != nil {
+		return e.ExecUser
+	}
+	return e.Exec
+}
+
 func (e *Engine) env(t *catalog.Target, dry bool, cands []Candidate) *catalog.Env {
 	return &catalog.Env{
-		Info: e.Info, Guard: e.Guard, DryRun: dry, Log: e.Log, Exec: e.Exec,
+		Info: e.Info, Guard: e.Guard, DryRun: dry, Log: e.Log, Exec: e.execFor(t),
 		Remove: func(ctx context.Context) (int64, error) {
 			freed, _ := e.removeCandidates(ctx, t, cands, dry)
 			return freed, nil

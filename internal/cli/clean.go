@@ -8,10 +8,12 @@ import (
 	"io"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strings"
 
 	"github.com/fazledyn/lester/internal/catalog"
 	"github.com/fazledyn/lester/internal/cleaner"
+	"github.com/fazledyn/lester/internal/elevate"
 	"github.com/fazledyn/lester/internal/units"
 	"github.com/spf13/cobra"
 )
@@ -78,7 +80,10 @@ func runClean(cmd *cobra.Command, g *globals, f *cleanFlags) error {
 	eng := cleaner.New(s.info, s.guard, s.log)
 	eng.Aggressive = f.aggressive || s.cfg.PreselectModerate()
 
-	targets := catalog.For(s.info, s.cfg.Clean.DisabledTargets)
+	targets := s.targets()
+	if !f.noElevate {
+		eng.Elevate = elevator(s, cmd.ErrOrStderr())
+	}
 	if len(f.only) > 0 {
 		targets = filterTargets(targets, func(t *catalog.Target) bool { return contains(f.only, t.ID) })
 	}
@@ -327,4 +332,49 @@ func filterTargets(ts []*catalog.Target, keep func(*catalog.Target) bool) []*cat
 		}
 	}
 	return out
+}
+
+// elevator returns the engine hook that runs admin-only targets in an
+// elevated copy of Lester: one sudo password or UAC prompt per run.
+func elevator(s *session, w io.Writer) func(context.Context, []string, bool) ([]cleaner.Outcome, error) {
+	return func(ctx context.Context, ids []string, dry bool) ([]cleaner.Outcome, error) {
+		if !s.info.CanElevate {
+			return nil, fmt.Errorf("cannot get administrator rights here (no sudo); run as root with --allow-root")
+		}
+		exe, err := os.Executable()
+		if err != nil {
+			return nil, err
+		}
+		if r, err := filepath.EvalSymlinks(exe); err == nil {
+			exe = r
+		}
+		files, err := elevate.WritePlan(s.dirs.State, elevate.Plan{
+			RunID: s.runID(), IDs: ids, DryRun: dry, UserHome: s.info.Home,
+		})
+		if err != nil {
+			return nil, fmt.Errorf("preparing elevation: %w", err)
+		}
+		defer files.Cleanup()
+
+		how := "sudo may ask for your password."
+		if s.info.OS == "windows" {
+			how = "Windows will ask for permission."
+		}
+		fmt.Fprintf(w, "\r\033[K%d item(s) need administrator rights: %s\n", len(ids), how)
+		launchErr := elevate.Launch(ctx, exe, files, isTerminal(os.Stdin))
+		res, readErr := elevate.ReadResult(files.Result)
+		switch {
+		case launchErr != nil && readErr != nil:
+			return nil, launchErr
+		case readErr != nil:
+			return nil, readErr
+		case res.Error != "":
+			return nil, fmt.Errorf("elevated helper: %s", res.Error)
+		}
+		outs := make([]cleaner.Outcome, len(res.Outcomes))
+		for i, o := range res.Outcomes {
+			outs[i] = cleaner.Outcome(o)
+		}
+		return outs, nil
+	}
 }

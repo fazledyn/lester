@@ -102,6 +102,7 @@ func newRoot(g *globals) *cobra.Command {
 		}
 	}
 	add("main", newCleanCmd(g))
+	root.AddCommand(newExecPlanCmd())
 	add("info", newTargetsCmd(g), newVersionCmd(g), newDoctorCmd(g))
 	root.SetHelpCommandGroupID("info")
 	root.SetCompletionCommandGroupID("info")

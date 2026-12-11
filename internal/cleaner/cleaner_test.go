@@ -2,11 +2,13 @@ package cleaner
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/fazledyn/lester/internal/catalog"
 	"github.com/fazledyn/lester/internal/platform"
@@ -159,4 +161,57 @@ func ids(rs []*Result) []string {
 		s = append(s, r.ID)
 	}
 	return s
+}
+
+func TestElevationBatching(t *testing.T) {
+	f := newFixture(t)
+	mk := func(id string) *Result {
+		tg := catalog.ByID(id)
+		return &Result{Target: tg, ID: id, Name: tg.Name, Root: tg.Root, Selected: true, UsesCmd: true, Bytes: 100}
+	}
+	f.file(".cache/pip/x", 10)
+	pip := &Result{Target: catalog.ByID("dev.pip"), ID: "dev.pip", Selected: true}
+	pip.Candidates, _ = f.eng.Resolve(pip.Target)
+	rs := []*Result{mk("linux.apt"), pip, mk("linux.journal")}
+
+	var calls [][]string
+	f.eng.Elevate = func(_ context.Context, ids []string, dry bool) ([]Outcome, error) {
+		calls = append(calls, ids)
+		var o []Outcome
+		for _, id := range ids {
+			o = append(o, Outcome{ID: id, Status: "REMOVED", Freed: 7})
+		}
+		return o, nil
+	}
+	outs := f.eng.Clean(context.Background(), rs, false, nil)
+	if len(calls) != 1 || strings.Join(calls[0], ",") != "linux.apt,linux.journal" {
+		t.Fatalf("want one batched elevation, got %v", calls)
+	}
+	if len(outs) != 3 || outs[0].ID != "linux.apt" || outs[0].Freed != 7 || outs[1].ID != "dev.pip" || outs[1].Status != "REMOVED" || outs[2].ID != "linux.journal" {
+		t.Fatalf("outcomes out of order or wrong: %+v", outs)
+	}
+
+	// A dry run never elevates.
+	calls = nil
+	outs = f.eng.Clean(context.Background(), []*Result{mk("linux.apt")}, true, nil)
+	if len(calls) != 0 || outs[0].Status != "DRYRUN" || outs[0].Freed != 100 {
+		t.Fatalf("dry run: calls=%v outs=%+v", calls, outs)
+	}
+
+	// A declined prompt marks the admin items skipped, with the reason.
+	f.eng.Elevate = func(context.Context, []string, bool) ([]Outcome, error) {
+		return nil, errors.New("administrator access was declined")
+	}
+	outs = f.eng.Clean(context.Background(), []*Result{mk("linux.apt")}, false, nil)
+	if outs[0].Status != "SKIPPED" || !strings.Contains(outs[0].Errors[0], "declined") {
+		t.Fatalf("declined: %+v", outs)
+	}
+}
+
+func TestSettingsApply(t *testing.T) {
+	ts := []*catalog.Target{catalog.ByID("linux.journal"), catalog.ByID("linux.tmp")}
+	catalog.Settings{LogAgeDays: 3, TmpAgeDays: 30}.Apply(ts)
+	if ts[0].Cmd[0][1] != "--vacuum-time=3d" || ts[1].OlderThan != 30*24*time.Hour {
+		t.Fatalf("%v %v", ts[0].Cmd, ts[1].OlderThan)
+	}
 }

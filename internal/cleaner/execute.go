@@ -27,9 +27,13 @@ var CommandTimeout = 15 * time.Minute
 // ErrNeedsAdmin marks targets skipped for lack of elevation.
 var ErrNeedsAdmin = errors.New("needs administrator rights")
 
-// Clean cleans the selected results in order. progress may be nil.
+// Clean cleans the selected results in order. Admin-only targets are
+// batched into one elevated helper run (one password/UAC prompt) when
+// Lester is not already elevated. progress may be nil.
 func (e *Engine) Clean(ctx context.Context, results []*Result, dry bool, progress func(Event)) []Outcome {
 	var outs []Outcome
+	var deferred []*Result
+	slot := map[string]int{} // target ID -> index in outs awaiting the helper
 	for _, r := range results {
 		if !r.Selected {
 			continue
@@ -37,10 +41,39 @@ func (e *Engine) Clean(ctx context.Context, results []*Result, dry bool, progres
 		if err := ctx.Err(); err != nil {
 			break
 		}
+		if r.Target.Root && !e.Info.IsElevated && !dry && e.Elevate != nil {
+			slot[r.ID] = len(outs)
+			outs = append(outs, Outcome{ID: r.ID, Name: r.Name, Status: string(oplog.Skipped), Errors: []string{"elevated helper did not report"}})
+			deferred = append(deferred, r)
+			continue
+		}
 		o := e.cleanOne(ctx, r, dry)
 		outs = append(outs, o)
 		if progress != nil {
 			progress(Event{ID: r.ID, Name: r.Name, Done: true, Bytes: o.Freed})
+		}
+	}
+	if len(deferred) == 0 || ctx.Err() != nil {
+		return outs
+	}
+	ids := make([]string, len(deferred))
+	for i, r := range deferred {
+		ids[i] = r.ID
+	}
+	got, err := e.Elevate(ctx, ids, dry)
+	if err != nil {
+		for _, r := range deferred {
+			outs[slot[r.ID]].Errors = []string{err.Error()}
+		}
+		e.Log.Record(oplog.Skipped, "elevation", -1, err.Error())
+		return outs
+	}
+	for _, o := range got {
+		if i, ok := slot[o.ID]; ok {
+			outs[i] = o
+			if progress != nil {
+				progress(Event{ID: o.ID, Name: o.Name, Done: true, Bytes: o.Freed})
+			}
 		}
 	}
 	return outs
@@ -65,6 +98,10 @@ func (e *Engine) cleanOne(ctx context.Context, r *Result, dry bool) Outcome {
 	case t.Hint:
 		o.Status, o.Errors = string(oplog.Skipped), []string{"information only"}
 		return o
+	case t.Root && !e.Info.IsElevated && dry:
+		e.Log.Record(oplog.DryRun, "target:"+t.ID, r.Bytes, "needs admin")
+		o.Status, o.Freed = string(oplog.DryRun), r.Bytes
+		return o
 	case t.Root && !e.Info.IsElevated:
 		o.Status = string(oplog.Skipped)
 		o.Errors = []string{fmt.Sprintf("%v; run: sudo lester clean --allow-root --only %s", ErrNeedsAdmin, t.ID)}
@@ -88,7 +125,7 @@ func (e *Engine) cleanOne(ctx context.Context, r *Result, dry bool) Outcome {
 		var errs []string
 		for _, argv := range t.Cmd {
 			cctx, cancel := context.WithTimeout(ctx, CommandTimeout)
-			_, err := e.Exec(cctx, argv...)
+			_, err := e.execFor(t)(cctx, argv...)
 			cancel()
 			e.Log.Record(statusFor(false, err), "cmd: "+strings.Join(argv, " "), -1, errString(err))
 			if err != nil {

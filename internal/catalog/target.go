@@ -6,6 +6,7 @@ package catalog
 
 import (
 	"context"
+	"fmt"
 	"time"
 
 	"github.com/fazledyn/lester/internal/oplog"
@@ -204,4 +205,30 @@ func ByID(id string) *Target {
 		}
 	}
 	return nil
+}
+
+// Settings are user-tunable thresholds from config.toml.
+type Settings struct {
+	LogAgeDays int // journald and log age limits
+	TmpAgeDays int // /tmp, /var/tmp age limit
+}
+
+// Apply adjusts targets for the user's settings. Targets are built fresh by
+// All(), so they can be changed in place.
+func (s Settings) Apply(ts []*Target) {
+	for _, t := range ts {
+		switch t.ID {
+		case "linux.journal":
+			if s.LogAgeDays > 0 {
+				t.Name = fmt.Sprintf("Systemd journal (older than %d days)", s.LogAgeDays)
+				t.Help = fmt.Sprintf("journalctl --vacuum-time=%dd. Size shown is the whole journal.", s.LogAgeDays)
+				t.Cmd = [][]string{{"journalctl", fmt.Sprintf("--vacuum-time=%dd", s.LogAgeDays)}}
+			}
+		case "linux.tmp":
+			if s.TmpAgeDays > 0 {
+				t.OlderThan = time.Duration(s.TmpAgeDays) * 24 * time.Hour
+				t.Help = fmt.Sprintf("Files in /tmp and /var/tmp untouched for %d days. Sockets and pipes are always kept.", s.TmpAgeDays)
+			}
+		}
+	}
 }

@@ -14,9 +14,11 @@ test:
 vet:
 	go vet ./...
 
-# Every deletion must go through internal/fsutil (see PLAN.md §6).
+# Every deletion must go through internal/fsutil (see PLAN.md §6). The only
+# exception is internal/elevate/remove.go, which deletes Lester's own
+# temporary plan files.
 check-remove:
-	@! grep -rnE 'os\.Remove(All)?\(' --include='*.go' internal cmd | grep -v '^internal/fsutil/remove' | grep -v '_test.go'
+	@! grep -rnE 'os\.Remove(All)?\(' --include='*.go' internal cmd | grep -v '^internal/fsutil/remove' | grep -v '^internal/elevate/remove.go' | grep -v '_test.go'
 
 cross:
 	@for os in darwin linux windows; do for arch in amd64 arm64; do \
