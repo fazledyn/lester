@@ -1,6 +1,7 @@
 package catalog
 
 import (
+	"context"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -146,5 +147,25 @@ func TestJetBrainsKeepsLocalHistory(t *testing.T) {
 				t.Errorf("%s: %s would take the whole product folder, including LocalHistory", goos, p)
 			}
 		}
+	}
+}
+
+func TestDockerEstimates(t *testing.T) {
+	e := &Env{Exec: func(_ Ctx, argv ...string) (string, error) {
+		switch strings.Join(argv[:3], " ") {
+		case "docker system df":
+			return "Images\t5GB (80%)\nContainers\t0B (0%)\nLocal Volumes\t2GB (100%)\nBuild Cache\t1GB\n", nil
+		case "docker images --filter":
+			return "300MB\n200MB\n", nil
+		}
+		return "", nil
+	}}
+	d, _ := dockerDanglingSize(context.Background(), e)
+	all, _ := dockerImagesSize(context.Background(), e)
+	if d != 1_500_000_000 || all != 5_000_000_000 {
+		t.Fatalf("dangling=%d all=%d", d, all)
+	}
+	if n := parseReclaimed("ID\tRECLAIMABLE\tSIZE\nabc\ttrue\t1GB\nTotal:\t1.2GB\n"); n != 1_200_000_000 {
+		t.Fatalf("buildx total: %d", n)
 	}
 }

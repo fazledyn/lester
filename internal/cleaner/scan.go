@@ -39,7 +39,8 @@ type Result struct {
 	Risk       catalog.Risk    `json:"risk"`
 	Root       bool            `json:"needs_admin"`
 	Hint       bool            `json:"info_only"`
-	Bytes      int64           `json:"bytes"` // -1: unknown
+	UpTo       bool            `json:"size_is_upper_bound,omitempty"` // Bytes is the most this can free
+	Bytes      int64           `json:"bytes"`                         // -1: unknown
 	Partial    bool            `json:"partial,omitempty"`
 	Candidates []Candidate     `json:"paths,omitempty"`
 	UsesCmd    bool            `json:"uses_command,omitempty"`
@@ -131,7 +132,10 @@ func (e *Engine) env(t *catalog.Target, dry bool, cands []Candidate) *catalog.En
 	return &catalog.Env{
 		Info: e.Info, Guard: e.Guard, DryRun: dry, Log: e.Log, Exec: e.execFor(t),
 		Remove: func(ctx context.Context) (int64, error) {
-			freed, _ := e.removeCandidates(ctx, t, cands, dry)
+			freed, errs, failed := e.removeCandidates(ctx, t, cands, dry)
+			if failed {
+				return freed, errors.New(strings.Join(errs, "; "))
+			}
 			return freed, nil
 		},
 	}
@@ -260,7 +264,7 @@ func (e *Engine) Scan(ctx context.Context, targets []*catalog.Target, progress f
 	}
 	var all []cand
 	for i, t := range targets {
-		r := &Result{Target: t, ID: t.ID, Name: t.Name, Category: string(t.Category), Risk: t.Risk, Root: t.Root, Hint: t.Hint}
+		r := &Result{Target: t, ID: t.ID, Name: t.Name, Category: string(t.Category), Risk: t.Risk, Root: t.Root, Hint: t.Hint, UpTo: t.UpTo}
 		r.UsesCmd = t.UsesCmd(e.Info)
 		if !t.Generic {
 			cands, err := e.Resolve(t)
@@ -407,7 +411,9 @@ func (e *Engine) size(ctx context.Context, r *Result) {
 		r.Bytes += s.OnDisk
 		if err != nil {
 			r.Partial = true
-			break
+			if ctx.Err() != nil {
+				break // timed out or cancelled: the rest would fail too
+			}
 		}
 	}
 	if len(r.Candidates) == 0 && (t.Run != nil || (r.UsesCmd && len(t.PathsFor(e.Info.OS)) == 0)) {

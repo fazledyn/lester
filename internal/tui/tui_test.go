@@ -317,3 +317,66 @@ func TestDoneIgnoresStrayEnter(t *testing.T) {
 		t.Fatal("enter should close the summary afterwards")
 	}
 }
+
+// TestStaleResultsDropped: a scan that finishes after its screen was
+// closed must not land in a newer screen of the same kind.
+func TestStaleResultsDropped(t *testing.T) {
+	d := testDeps(t, t.TempDir())
+	a := newApp(d, newMenu(d))
+	old := newClean(d)
+	old.started = true
+	a.Update(pushMsg{old})
+	a.Update(popMsg{})
+	fresh := newClean(d)
+	fresh.started = true
+	a.Update(pushMsg{fresh})
+	a.Update(ownedMsg{owner: old, msg: scanDoneMsg{fakeResults()}})
+	if fresh.phase != phScan || fresh.results != nil {
+		t.Fatal("old screen's scan result reached the new screen")
+	}
+	a.Update(ownedMsg{owner: fresh, msg: scanDoneMsg{fakeResults()}})
+	if fresh.phase != phSelect {
+		t.Fatal("own result not delivered")
+	}
+	// A duplicate result arriving later must not reset the flow.
+	fresh.phase = phReview
+	a.Update(ownedMsg{owner: fresh, msg: scanDoneMsg{fakeResults()}})
+	if fresh.phase != phReview {
+		t.Fatal("late scan result reset the phase")
+	}
+}
+
+func TestWrapTagsMessages(t *testing.T) {
+	d := testDeps(t, t.TempDir())
+	s := newAbout(d)
+	msg := wrap(s, func() tea.Msg { return tickMsg{} })()
+	if o, ok := msg.(ownedMsg); !ok || o.owner != s {
+		t.Fatalf("not tagged: %T", msg)
+	}
+	if _, ok := wrap(s, tea.Quit)().(tea.QuitMsg); !ok {
+		t.Fatal("bubbletea's own messages must pass through")
+	}
+	b := wrap(s, tea.Batch(tick(), pop))().(tea.BatchMsg)
+	if _, ok := b[1]().(popMsg); !ok {
+		t.Fatal("pop inside a batch must pass through")
+	}
+}
+
+func TestCtrlCWaitsForRunningClean(t *testing.T) {
+	d := testDeps(t, t.TempDir())
+	m := newClean(d)
+	m.started = true
+	m.phase = phRun
+	a := newApp(d, m)
+	ctrlC := tea.KeyPressMsg{Code: 'c', Mod: tea.ModCtrl}
+	if _, cmd := a.Update(ctrlC); cmd != nil || !a.stopping || m.ctx.Err() == nil {
+		t.Fatal("first ctrl+c should cancel the run and wait")
+	}
+	_, cmd := a.Update(ownedMsg{owner: m, msg: userDoneMsg{}})
+	if cmd == nil {
+		t.Fatal("should quit once the run stopped")
+	}
+	if _, ok := cmd().(tea.QuitMsg); !ok {
+		t.Fatal("expected quit")
+	}
+}

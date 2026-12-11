@@ -165,3 +165,49 @@ func TestAdoptUnfolds(t *testing.T) {
 		t.Fatalf("path after adopt: %s", got)
 	}
 }
+
+// TestRescanDropsStaleNodes: after a rescan, nodes from the old subtree
+// must count as gone, and deleting through one must not change the totals
+// twice (the reviewer's scenario: rescan D, delete D/sub/b.bin from the
+// Large-files list, then delete D/sub).
+func TestRescanDropsStaleNodes(t *testing.T) {
+	root := setup(t)
+	res, _ := Scan(context.Background(), root, Options{})
+	big := child(res.Root, "big")
+	oldSub := child(big, "sub")
+	var oldB *Node
+	for _, f := range res.TopFiles {
+		if f.Node().Name == "b.bin" {
+			oldB = f.Node()
+		}
+	}
+	fresh, _ := Scan(context.Background(), big.Path(), Options{})
+	big.Adopt(fresh.Root)
+	res.Refresh(fresh, 50)
+
+	if oldSub.Attached(res.Root) || oldB.Attached(res.Root) {
+		t.Fatal("nodes from before the rescan still count as attached")
+	}
+	before := res.Root.Apparent
+	oldB.detach() // e.g. deleted via a stale list entry
+	if res.Root.Apparent != before {
+		t.Fatalf("detaching a stale node changed totals: %d -> %d", before, res.Root.Apparent)
+	}
+	var newB *Node
+	for _, f := range res.TopFiles {
+		if f.Node() == oldB {
+			t.Fatal("large-files list still has the old node")
+		}
+		if f.Node().Name == "b.bin" {
+			newB = f.Node()
+		}
+	}
+	if newB == nil || !newB.Attached(res.Root) {
+		t.Fatal("large-files list lacks the rescanned file")
+	}
+	newB.detach()
+	child(big, "sub").detach()
+	if want := before - 200_000; res.Root.Apparent != want {
+		t.Fatalf("totals after deletes: %d, want %d", res.Root.Apparent, want)
+	}
+}

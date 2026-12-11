@@ -53,7 +53,9 @@ func browserTargets() []*Target {
 			"%LOCALAPPDATA%/Vivaldi/User Data", "Vivaldi", "vivaldi", "vivaldi-bin"),
 		chromium("browser.arc", "Arc",
 			"~/Library/Application Support/Arc/User Data", "~/Library/Caches/Arc",
-			"", "", "%LOCALAPPDATA%/Packages/TheBrowserCompany.Arc_ttt1ap7aakyb4/LocalCache/Local/Arc/User Data", "Arc"),
+			// Not on Windows: Arc is a Store app there, and its cache lives under
+			// %LOCALAPPDATA%\Packages, which Lester protects as a whole.
+			"", "", "", "Arc"),
 		{
 			ID: "browser.firefox", Category: Browsers, Name: "Firefox cache", Risk: Safe,
 			Help: "Firefox's disk cache (cache2) for every profile. Logins, history and settings are untouched.",

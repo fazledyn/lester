@@ -35,19 +35,19 @@ var (
 
 // glyphs hold the characters that need an ASCII fallback.
 type glyphs struct {
-	Cursor, Open, Closed, BarFull, BarEmpty, Lock, Warn, Shield, Ellipsis string
-	Spinner                                                               []string
+	Cursor, Open, Closed, BarFull, BarEmpty, Lock, Warn, Shield, Ellipsis, AtMost string
+	Spinner                                                                       []string
 }
 
 var unicodeGlyphs = glyphs{
 	Cursor: "▸", Open: "▾", Closed: "▸", BarFull: "█", BarEmpty: "░",
-	Lock: "admin", Warn: "!", Shield: "protected", Ellipsis: "…",
+	Lock: "admin", Warn: "!", Shield: "protected", Ellipsis: "…", AtMost: "≤",
 	Spinner: []string{"⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"},
 }
 
 var asciiGlyphs = glyphs{
 	Cursor: ">", Open: "v", Closed: ">", BarFull: "#", BarEmpty: ".",
-	Lock: "admin", Warn: "!", Shield: "protected", Ellipsis: "...",
+	Lock: "admin", Warn: "!", Shield: "protected", Ellipsis: "...", AtMost: "<=",
 	Spinner: []string{"|", "/", "-", "\\"},
 }
 

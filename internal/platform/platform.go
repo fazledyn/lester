@@ -66,23 +66,41 @@ func (i *Info) Expand(p string) (string, bool) {
 		}
 		return v
 	}
-	// %VAR%
-	for {
-		a := strings.Index(p, "%")
-		if a < 0 {
-			break
+	// %VAR% (Windows only). Scan forward past each substitution so a value
+	// that itself contains %...% is never expanded again (or forever).
+	if i.OS == "windows" {
+		var b strings.Builder
+		rest := p
+		for {
+			a := strings.Index(rest, "%")
+			if a < 0 {
+				break
+			}
+			e := strings.Index(rest[a+1:], "%")
+			if e < 0 {
+				break
+			}
+			b.WriteString(rest[:a])
+			b.WriteString(look(rest[a+1 : a+1+e]))
+			rest = rest[a+2+e:]
 		}
-		b := strings.Index(p[a+1:], "%")
-		if b < 0 {
-			break
-		}
-		p = p[:a] + look(p[a+1:a+1+b]) + p[a+2+b:]
+		p = b.String() + rest
 	}
 	p = os.Expand(p, look)
 	if p == "" {
 		return "", false
 	}
 	return filepath.Clean(filepath.FromSlash(p)), ok
+}
+
+// ExpandHome expands only a leading "~": for paths typed by the user, which
+// the shell has already expanded (variables are left alone, so a folder
+// named "a$b" or "50%" means exactly that).
+func (i *Info) ExpandHome(p string) string {
+	if p == "~" || strings.HasPrefix(p, "~/") || (i.OS == "windows" && strings.HasPrefix(p, `~\`)) {
+		return i.Home + p[1:]
+	}
+	return p
 }
 
 // env returns environment variables, with XDG defaults filled in so catalog

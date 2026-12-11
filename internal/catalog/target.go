@@ -103,6 +103,9 @@ type Target struct {
 	OS       []string // empty: every OS that has Paths for it, or all
 	WSLOnly  bool
 	Hint     bool // informational: sized and shown, never cleaned
+	// UpTo: the size is the most cleaning can free (the tool's own command
+	// removes only part of it: unreferenced packages, old journal entries).
+	UpTo bool
 
 	// Generic targets sweep a whole cache directory. Matches that contain
 	// (or equal) a path claimed by a more specific target are dropped so

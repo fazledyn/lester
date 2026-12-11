@@ -80,6 +80,12 @@ func newAnalyze(d *Deps, path string) *analyze {
 
 func (m *analyze) Title() string { return "Analyze" }
 
+// Busy: a deletion is running.
+func (m *analyze) Busy() bool { return m.busy == "Deleting" }
+
+// Stop cancels it between files.
+func (m *analyze) Stop() { m.cancel() }
+
 func (m *analyze) Init() tea.Cmd {
 	if m.started {
 		return nil
@@ -175,6 +181,8 @@ func (m *analyze) Update(msg tea.Msg) (screen, tea.Cmd) {
 		}
 		msg.node.Adopt(msg.fresh.Root)
 		msg.node.Sort(m.sortBy)
+		m.res.Refresh(msg.fresh, m.topKeep())
+		m.pruneMarks()
 		if msg.node != m.cur {
 			m.enter(msg.node)
 		}
@@ -273,6 +281,7 @@ func (m *analyze) key(msg tea.KeyPressMsg) (screen, tea.Cmd) {
 			child := m.cur
 			m.filter = ""
 			m.cur = p
+			m.cur.Sort(m.sortBy) // the sort may have changed while below
 			m.sc.cursor = m.positions[p]
 			m.selectNode(child)
 		}
@@ -314,6 +323,24 @@ func (m *analyze) key(msg tea.KeyPressMsg) (screen, tea.Cmd) {
 		m.help = true
 	}
 	return m, nil
+}
+
+// topKeep is how many largest files the list holds.
+func (m *analyze) topKeep() int {
+	if m.d.TopFiles > 0 {
+		return m.d.TopFiles
+	}
+	return 50
+}
+
+// pruneMarks forgets marks on nodes that left the tree (deleted, or
+// replaced by a rescan).
+func (m *analyze) pruneMarks() {
+	for n := range m.marks {
+		if !n.Attached(m.res.Root) {
+			delete(m.marks, n)
+		}
+	}
 }
 
 func (m *analyze) enter(n *analyzer.Node) {
@@ -412,11 +439,8 @@ func (m *analyze) applyDeleted(msg azDeletedMsg) {
 	if !m.d.DryRun {
 		analyzer.Detach(msg.nodes, msg.results)
 	}
-	for _, n := range msg.nodes {
-		if !n.Attached(m.res.Root) {
-			delete(m.marks, n)
-		}
-	}
+	m.pruneMarks()
+	m.res.Refresh(nil, m.topKeep())
 	if m.d.DryRun {
 		m.toast = fmt.Sprintf("Dry run: would free %s from %d item(s).", size(freed), len(msg.nodes))
 	} else {

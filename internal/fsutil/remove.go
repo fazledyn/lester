@@ -84,7 +84,7 @@ func SafeRemove(ctx context.Context, g *safety.Guard, allowedRoot, path string, 
 	switch {
 	case o.DryRun:
 		r.Status = string(oplog.DryRun)
-	case r.Files == 0 && len(r.Errors) > 0:
+	case r.Files == 0 && rm.failures > 0:
 		r.Status = string(oplog.Failed)
 	case r.Files == 0 && r.InUse > 0:
 		r.Status = string(oplog.Skipped)
@@ -114,6 +114,9 @@ type remover struct {
 	seen    map[fileID]bool
 	rootDev uint64
 	hasDev  bool
+	// failures counts real errors; entries kept because they were in use,
+	// not ours to delete (permission) or changed under us are only skips.
+	failures int64
 }
 
 func (m *remover) fail(p string, err error) {
@@ -121,6 +124,9 @@ func (m *remover) fail(p string, err error) {
 	if isInUse(err) {
 		m.r.InUse++ // expected (temp files, open caches): counted, not reported one by one
 		return
+	}
+	if !errors.Is(err, fs.ErrPermission) && !errors.Is(err, errChanged) {
+		m.failures++
 	}
 	if len(m.r.Errors) < maxErrors {
 		m.r.Errors = append(m.r.Errors, fmt.Sprintf("%s: %v", p, err))

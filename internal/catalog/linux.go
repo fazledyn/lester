@@ -53,7 +53,7 @@ func linuxTargets() []*Target {
 			Paths: Paths{"linux": {"/var/cache/dnf/**/*.rpm", "/var/cache/libdnf5/**/*.rpm"}},
 		},
 		{
-			ID: "linux.pacman", Category: PkgMgrs, Name: "Pacman package cache", Risk: Safe, OS: lin, Root: true,
+			ID: "linux.pacman", UpTo: true, Category: PkgMgrs, Name: "Pacman package cache", Risk: Safe, OS: lin, Root: true,
 			Help: "pacman -Sc: cached packages that are no longer installed.", Requires: []string{"pacman"},
 			Cmd: [][]string{{"pacman", "-Sc", "--noconfirm"}}, CmdOnly: true,
 			Paths: Paths{"linux": {"/var/cache/pacman/pkg/*"}},
@@ -90,7 +90,7 @@ func linuxTargets() []*Target {
 			Cmd:      [][]string{{"flatpak", "uninstall", "--system", "--unused", "-y", "--noninteractive"}}, CmdOnly: true,
 		},
 		{
-			ID: "linux.journal", Category: Logs, Name: "Systemd journal (older than 14 days)", Risk: Safe, OS: lin, Root: true,
+			ID: "linux.journal", UpTo: true, Category: Logs, Name: "Systemd journal (older than 14 days)", Risk: Safe, OS: lin, Root: true,
 			Help:     "journalctl --vacuum-time=14d. Size shown is the whole journal.",
 			Requires: []string{"journalctl"},
 			Systemd:  true, // without systemd (WSL by default, Alpine, Void) there is no journal

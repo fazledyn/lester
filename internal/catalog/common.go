@@ -12,7 +12,7 @@ func commonTargets() []*Target {
 			Paths: Paths{"darwin": {"~/.npm/_cacache"}, "linux": {"~/.npm/_cacache"}, "windows": {"%LOCALAPPDATA%/npm-cache/_cacache"}},
 		},
 		{
-			ID: "dev.pnpm", Category: DevTools, Name: "pnpm store (unreferenced)", Risk: Safe,
+			ID: "dev.pnpm", UpTo: true, Category: DevTools, Name: "pnpm store (unreferenced)", Risk: Safe,
 			Help:     "Removes packages no project references any more (pnpm store prune). Size shown is the whole store.",
 			Cmd:      [][]string{{"pnpm", "store", "prune"}},
 			CmdOnly:  true,
@@ -36,7 +36,7 @@ func commonTargets() []*Target {
 			Paths: Paths{"darwin": {"~/Library/Caches/pip/*"}, "linux": {"$XDG_CACHE_HOME/pip/*"}, "windows": {"%LOCALAPPDATA%/pip/Cache/*"}},
 		},
 		{
-			ID: "dev.uv", Category: DevTools, Name: "uv cache (unused)", Risk: Safe,
+			ID: "dev.uv", UpTo: true, Category: DevTools, Name: "uv cache (unused)", Risk: Safe,
 			Help:     "Removes unused entries from uv's cache (uv cache prune). Size shown is the whole cache.",
 			Cmd:      [][]string{{"uv", "cache", "prune"}},
 			CmdOnly:  true,
@@ -53,7 +53,7 @@ func commonTargets() []*Target {
 			},
 		},
 		{
-			ID: "dev.conda", Category: DevTools, Name: "Conda tarballs and index cache", Risk: Moderate,
+			ID: "dev.conda", UpTo: true, Category: DevTools, Name: "Conda tarballs and index cache", Risk: Moderate,
 			Help:     "conda clean --tarballs --index-cache --logfiles. Size shown is the whole pkgs directory.",
 			Cmd:      [][]string{{"conda", "clean", "-y", "--tarballs", "--index-cache", "--logfiles"}},
 			CmdOnly:  true,
@@ -166,18 +166,18 @@ func commonTargets() []*Target {
 			ID: "containers.docker", Category: Containers, Name: "Docker build cache and dangling images", Risk: Safe,
 			Help:     "docker builder prune + docker image prune. Never touches volumes or running containers. Size is Docker's own estimate.",
 			Requires: []string{"docker"},
-			Size:     dockerSize,
+			Size:     dockerDanglingSize,
 			Run: func(ctx Ctx, e *Env) (int64, error) {
-				return dockerPrune(ctx, e, []string{"builder", "prune", "-f"}, []string{"image", "prune", "-f"})
+				return dockerPrune(ctx, e, dockerDanglingSize, []string{"builder", "prune", "-f"}, []string{"image", "prune", "-f"})
 			},
 		},
 		{
 			ID: "containers.docker-images", Category: Containers, Name: "Docker unused images (all)", Risk: Advanced,
 			Help:     "docker image prune -a: removes every image not used by a container. They are pulled again when needed.",
 			Requires: []string{"docker"},
-			Size:     dockerSize,
+			Size:     dockerImagesSize,
 			Run: func(ctx Ctx, e *Env) (int64, error) {
-				return dockerPrune(ctx, e, []string{"image", "prune", "-a", "-f"})
+				return dockerPrune(ctx, e, dockerImagesSize, []string{"image", "prune", "-a", "-f"})
 			},
 		},
 		{

@@ -31,30 +31,61 @@ func ParseSize(s string, base float64) (int64, error) {
 	return int64(n), nil
 }
 
-// dockerSize sums Docker's reclaimable estimate for images and build cache.
-func dockerSize(ctx Ctx, e *Env) (int64, error) {
+// dockerDF returns Docker's reclaimable estimates by type ("Images",
+// "Build Cache", ...).
+func dockerDF(ctx Ctx, e *Env) (map[string]int64, error) {
 	out, err := e.Exec(ctx, "docker", "system", "df", "--format", "{{.Type}}\t{{.Reclaimable}}")
 	if err != nil {
-		return 0, errors.New("Docker is not running")
+		return nil, errors.New("Docker is not running")
 	}
-	var total int64
+	m := map[string]int64{}
 	for _, line := range strings.Split(out, "\n") {
 		typ, rec, ok := strings.Cut(line, "\t")
-		if !ok || (typ != "Images" && typ != "Build Cache") {
+		if !ok {
 			continue
 		}
 		rec, _, _ = strings.Cut(rec, " ") // "1.2GB (40%)"
 		if n, err := ParseSize(rec, 1000); err == nil {
-			total += n
+			m[typ] = n
+		}
+	}
+	return m, nil
+}
+
+// dockerDanglingSize estimates what `docker builder prune` + `docker image
+// prune` free: the build cache plus untagged (dangling) images.
+func dockerDanglingSize(ctx Ctx, e *Env) (int64, error) {
+	df, err := dockerDF(ctx, e)
+	if err != nil {
+		return 0, err
+	}
+	total := df["Build Cache"]
+	out, err := e.Exec(ctx, "docker", "images", "--filter", "dangling=true", "--format", "{{.Size}}")
+	if err == nil {
+		for _, line := range strings.Split(out, "\n") {
+			if n, err := ParseSize(strings.TrimSpace(line), 1000); err == nil {
+				total += n
+			}
 		}
 	}
 	return total, nil
 }
 
-// dockerPrune runs prune commands and sums their "Total reclaimed space".
-func dockerPrune(ctx Ctx, e *Env, cmds ...[]string) (int64, error) {
+// dockerImagesSize estimates what `docker image prune -a` frees: every
+// image no container uses (Docker's "reclaimable" for images).
+func dockerImagesSize(ctx Ctx, e *Env) (int64, error) {
+	df, err := dockerDF(ctx, e)
+	if err != nil {
+		return 0, err
+	}
+	return df["Images"], nil
+}
+
+// dockerPrune runs prune commands and sums the space they report. In a
+// dry run it returns the estimate instead.
+func dockerPrune(ctx Ctx, e *Env, estimate func(Ctx, *Env) (int64, error), cmds ...[]string) (int64, error) {
 	if e.DryRun {
-		return dockerSize(ctx, e)
+		return estimate(ctx, e)
 	}
 	var freed int64
 	for _, c := range cmds {
@@ -70,8 +101,14 @@ func dockerPrune(ctx Ctx, e *Env, cmds ...[]string) (int64, error) {
 func parseReclaimed(out string) int64 {
 	var total int64
 	for _, line := range strings.Split(out, "\n") {
-		if _, v, ok := strings.Cut(line, "Total reclaimed space:"); ok {
-			if n, err := ParseSize(v, 1000); err == nil {
+		// Classic docker prints "Total reclaimed space: 1.2GB"; builder
+		// prune through buildx prints "Total:\t1.2GB".
+		v, ok := strings.CutPrefix(strings.TrimSpace(line), "Total reclaimed space:")
+		if !ok {
+			v, ok = strings.CutPrefix(strings.TrimSpace(line), "Total:")
+		}
+		if ok {
+			if n, err := ParseSize(strings.TrimSpace(v), 1000); err == nil {
 				total += n
 			}
 		}

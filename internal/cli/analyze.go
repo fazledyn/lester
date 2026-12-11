@@ -43,11 +43,7 @@ measured but not expanded.`,
 			info := platform.Detect()
 			path := info.Home
 			if len(args) == 1 {
-				p, _ := info.Expand(args[0])
-				if p == "" {
-					p = args[0]
-				}
-				path = p
+				path = info.ExpandHome(args[0])
 			}
 			return runAnalyze(cmd, g, f, info, path)
 		},
@@ -79,6 +75,11 @@ func runAnalyze(cmd *cobra.Command, g *globals, f *analyzeFlags, info *platform.
 	} else if !fi.IsDir() {
 		return exitWith(ExitUsage, "%s is not a folder", abs)
 	}
+	// The scan never follows links, so start from the real folder: on macOS
+	// /tmp and /var are links to /private/...
+	if real, err := filepath.EvalSymlinks(abs); err == nil {
+		abs = real
+	}
 	if interactive(g) {
 		s, err := openSession("analyze")
 		if err != nil {
@@ -88,7 +89,7 @@ func runAnalyze(cmd *cobra.Command, g *globals, f *analyzeFlags, info *platform.
 		if f.files > 0 {
 			d.TopFiles = max(d.TopFiles, f.files)
 		}
-		return tui.RunAnalyze(d, abs)
+		return tuiResult(tui.RunAnalyze(d, abs))
 	}
 	out, errOut := cmd.OutOrStdout(), cmd.ErrOrStderr()
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
@@ -116,7 +117,10 @@ func runAnalyze(cmd *cobra.Command, g *globals, f *analyzeFlags, info *platform.
 	rep := analyzeReport{Path: abs, ElapsedMS: res.Elapsed.Milliseconds(), Tree: res.Root.Prune(f.depth, f.top), TopFiles: res.TopFiles}
 	rep.DiskTotal, rep.DiskFree, _ = analyzer.DiskUsage(abs)
 	if g.JSON {
-		return writeJSON(out, rep)
+		if err := writeJSON(out, rep); err != nil || !interrupted {
+			return err
+		}
+		return exitWith(ExitAborted, "interrupted: totals are partial")
 	}
 
 	r := res.Root
@@ -151,6 +155,9 @@ func runAnalyze(cmd *cobra.Command, g *globals, f *analyzeFlags, info *platform.
 			hint = " (some folders need administrator rights or, on macOS, Full Disk Access)"
 		}
 		fmt.Fprintf(out, "\nNote: %s item(s) could not be read%s.\n", commas(r.Errors), hint)
+	}
+	if interrupted {
+		return exitWith(ExitAborted, "interrupted")
 	}
 	return nil
 }

@@ -269,3 +269,30 @@ func TestNestedTargetsDoNotOverlap(t *testing.T) {
 		t.Fatalf("firefox should own its cache and stay unselected while running: %+v", ff)
 	}
 }
+
+// TestWhitelistedOnlyIsSkipped: an item whose only path the user
+// whitelisted is SKIPPED (with the reason), not FAILED.
+func TestWhitelistedOnlyIsSkipped(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("uses linux-style catalog paths")
+	}
+	f := newFixture(t)
+	f.file(".cache/pip/http/a", 10000)
+	wl, err := safety.WhitelistFromPatterns(f.eng.Info, []string{"~/.cache/pip/**"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.eng.Guard = safety.New(f.eng.Info, wl)
+	var pip []*catalog.Target
+	for _, tg := range catalog.For(f.eng.Info, nil) {
+		if tg.ID == "dev.pip" {
+			pip = append(pip, tg)
+		}
+	}
+	rs := f.eng.Scan(context.Background(), pip, nil)
+	rs[0].Selected = true
+	outs := f.eng.Clean(context.Background(), rs, false, nil)
+	if len(outs) != 1 || outs[0].Status != "SKIPPED" || len(outs[0].Errors) == 0 || !f.exists(".cache/pip/http/a") {
+		t.Fatalf("%+v", outs)
+	}
+}

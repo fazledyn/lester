@@ -132,6 +132,9 @@ func (m *clean) Update(msg tea.Msg) (screen, tea.Cmd) {
 		m.lastName = msg.ev.Name
 		return m, nil
 	case scanDoneMsg:
+		if m.phase != phScan {
+			return m, nil
+		}
 		m.results = msg.results
 		m.phase = phSelect
 		m.rebuild()
@@ -330,6 +333,16 @@ func (m *clean) selected() []*cleaner.Result {
 	return s
 }
 
+// upTo returns "up to " when a total includes upper-bound estimates.
+func upTo(rs []*cleaner.Result) string {
+	for _, r := range rs {
+		if r.UpTo && r.Bytes > 0 {
+			return "up to "
+		}
+	}
+	return ""
+}
+
 func totals(rs []*cleaner.Result) (bytes int64, admin int) {
 	for _, r := range rs {
 		if r.Bytes > 0 {
@@ -399,9 +412,22 @@ func (m *clean) startElevation() tea.Cmd {
 	}
 }
 
+// Busy: files are being deleted (ctrl+c then stops after the current one).
+func (m *clean) Busy() bool { return m.phase == phRun }
+
+// Stop cancels the run; the engine stops between files.
+func (m *clean) Stop() { m.cancel() }
+
 func (m *clean) finish() {
 	m.phase = phDone
 	m.settle()
+	defer func() {
+		for _, o := range m.outcomes {
+			if o.Status == string(oplog.Failed) {
+				m.d.failed = true
+			}
+		}
+	}()
 	m.freed = 0
 	for _, r := range m.order {
 		if o, ok := m.outcomes[r.ID]; ok && o.Freed > 0 {
@@ -464,6 +490,9 @@ func (m *clean) viewSelect(w, h int) string {
 			r := row.r
 			left = "    " + m.itemBox(r) + " " + r.Name + m.tags(r)
 			right = size(r.Bytes)
+			if r.UpTo && r.Bytes > 0 {
+				right = m.g.AtMost + " " + right
+			}
 			if r.Err != "" {
 				right = "-"
 			}
@@ -479,7 +508,7 @@ func (m *clean) viewSelect(w, h int) string {
 		b.WriteString("\n")
 	}
 	bytes, admin := totals(m.selected())
-	status := fmt.Sprintf(" Selected: %s in %d item(s)", sBold.Render(size(bytes)), len(m.selected()))
+	status := fmt.Sprintf(" Selected: %s in %d item(s)", sBold.Render(upTo(m.selected())+size(bytes)), len(m.selected()))
 	if admin > 0 {
 		status += sWarn.Render(fmt.Sprintf("  (%d need admin)", admin))
 	}
@@ -603,7 +632,11 @@ func (m *clean) viewReview(w, h int) string {
 	} else {
 		b.WriteString(" " + sErr.Render("These items will be deleted permanently. This cannot be undone.") + "\n")
 	}
-	b.WriteString(fmt.Sprintf(" %d item(s), about %s\n", len(m.order), sBold.Render(size(bytes))))
+	about := upTo(m.order)
+	if about == "" {
+		about = "about "
+	}
+	b.WriteString(fmt.Sprintf(" %d item(s), %s\n", len(m.order), sBold.Render(about+size(bytes))))
 	if admin > 0 && !m.d.DryRun && !m.d.Info.IsElevated {
 		how := "sudo will ask for your password."
 		if m.d.Info.OS == "windows" {
@@ -636,7 +669,7 @@ func (m *clean) viewRun(w int) string {
 func (m *clean) viewDone(w, h int) string {
 	var b strings.Builder
 	if m.d.DryRun {
-		b.WriteString(" " + sWarn.Render("Dry run: nothing was deleted.") + "  Would free " + sBold.Render(size(m.freed)) + "\n")
+		b.WriteString(" " + sWarn.Render("Dry run: nothing was deleted.") + "  Would free " + sBold.Render(upTo(m.order)+size(m.freed)) + "\n")
 	} else {
 		b.WriteString(" " + sOK.Render("Done.") + "  Freed " + sBold.Render(size(m.freed)) + "\n")
 	}

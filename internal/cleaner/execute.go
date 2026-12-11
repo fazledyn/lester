@@ -82,13 +82,18 @@ func (e *Engine) Clean(ctx context.Context, results []*Result, dry bool, progres
 func (e *Engine) cleanOne(ctx context.Context, r *Result, dry bool) Outcome {
 	t := r.Target
 	o := Outcome{ID: r.ID, Name: r.Name}
-	finish := func(freed int64, errs []string) Outcome {
+	// finish: FAILED only when something went wrong and nothing was freed;
+	// when everything was merely kept (in use, protected, not permitted)
+	// the item is SKIPPED, with the reasons listed.
+	finish := func(freed int64, errs []string, failed bool) Outcome {
 		o.Freed, o.Errors = freed, errs
 		switch {
 		case dry:
 			o.Status = string(oplog.DryRun)
-		case len(errs) > 0 && freed <= 0:
+		case freed <= 0 && failed:
 			o.Status = string(oplog.Failed)
+		case freed <= 0 && len(errs) > 0:
+			o.Status = string(oplog.Skipped)
 		default:
 			o.Status = string(oplog.Removed)
 		}
@@ -115,12 +120,12 @@ func (e *Engine) cleanOne(ctx context.Context, r *Result, dry bool) Outcome {
 	if t.Run != nil {
 		freed, err := t.Run(ctx, e.env(t, dry, r.Candidates))
 		e.Log.Record(statusFor(dry, err), "target:"+t.ID, freed, errString(err))
-		return finish(freed, errList(err))
+		return finish(freed, errList(err), err != nil)
 	}
 	if r.UsesCmd {
 		if dry {
 			e.Log.Record(oplog.DryRun, "cmd: "+cmdString(t.Cmd), r.Bytes, "")
-			return finish(r.Bytes, nil)
+			return finish(r.Bytes, nil, false)
 		}
 		var errs []string
 		for _, argv := range t.Cmd {
@@ -133,26 +138,30 @@ func (e *Engine) cleanOne(ctx context.Context, r *Result, dry bool) Outcome {
 				break
 			}
 		}
-		return finish(e.freedAfter(ctx, r), errs)
+		return finish(e.freedAfter(ctx, r), errs, len(errs) > 0)
 	}
-	freed, errs := e.removeCandidates(ctx, t, r.Candidates, dry)
-	return finish(freed, errs)
+	freed, errs, failed := e.removeCandidates(ctx, t, r.Candidates, dry)
+	return finish(freed, errs, failed)
 }
 
 // removeCandidates deletes resolved paths through fsutil.SafeRemove.
-func (e *Engine) removeCandidates(ctx context.Context, t *catalog.Target, cands []Candidate, dry bool) (int64, []string) {
-	var freed int64
-	var errs []string
+// It reports what was freed, the problems met, and whether any of them
+// was a real failure (as opposed to entries kept on purpose).
+func (e *Engine) removeCandidates(ctx context.Context, t *catalog.Target, cands []Candidate, dry bool) (freed int64, errs []string, failed bool) {
 	for _, c := range cands {
 		res := fsutil.SafeRemove(ctx, e.Guard, c.Root, c.Path, fsutil.RemoveOpts{
 			DryRun: dry, OlderThan: t.OlderThan, Log: e.Log,
 		})
 		freed += res.Freed
-		if res.Status == string(oplog.Failed) || (res.Status == string(oplog.Skipped) && len(res.Errors) > 0 && res.Errors[0] != "does not exist") {
+		switch {
+		case res.Status == string(oplog.Failed):
+			failed = true
+			errs = append(errs, res.Errors...)
+		case len(res.Errors) > 0 && res.Errors[0] != "does not exist":
 			errs = append(errs, res.Errors...)
 		}
 	}
-	return freed, errs
+	return freed, errs, failed
 }
 
 // freedAfter re-measures a target after its command ran.

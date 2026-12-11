@@ -86,7 +86,7 @@ func runClean(cmd *cobra.Command, g *globals, f *cleanFlags) error {
 		if len(f.categories) > 0 {
 			d.Targets = filterTargets(d.Targets, func(t *catalog.Target) bool { return contains(f.categories, string(t.Category)) })
 		}
-		return tui.RunClean(d)
+		return tuiResult(tui.RunClean(d))
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
@@ -124,11 +124,11 @@ func runClean(cmd *cobra.Command, g *globals, f *cleanFlags) error {
 	sel, selBytes := selectedTotals(results)
 	if !g.JSON {
 		printResults(out, results)
-		fmt.Fprintf(out, "\nSelected: %d item(s), %s\n", len(sel), bytesOrUnknown(selBytes))
+		fmt.Fprintf(out, "\nSelected: %d item(s), %s\n", len(sel), sizeText(selBytes, anyUpTo(results)))
 	}
 	if len(sel) == 0 {
 		if g.JSON {
-			return writeJSON(out, cleanReport{Results: results})
+			return writeJSON(out, cleanReport{Results: results, DryRun: g.DryRun, Log: s.log.Path()})
 		}
 		fmt.Fprintln(out, "Nothing selected. Use --aggressive or --only <id> to choose more (IDs: lester targets).")
 		return nil
@@ -138,8 +138,8 @@ func runClean(cmd *cobra.Command, g *globals, f *cleanFlags) error {
 		if !isTerminal(os.Stdin) || g.JSON {
 			return exitWith(ExitAborted, "not confirmed: pass --yes to clean without a prompt, or --dry-run to preview")
 		}
-		if !confirm(out, os.Stdin, fmt.Sprintf("Permanently delete %d item(s), %s? [y/N] ", len(sel), bytesOrUnknown(selBytes))) {
-			fmt.Fprintln(out, "Cancelled. Nothing was deleted.")
+		if !confirm(ctx, out, os.Stdin, fmt.Sprintf("Permanently delete %d item(s), %s? [y/N] ", len(sel), sizeText(selBytes, anyUpTo(results)))) {
+			fmt.Fprintln(out, "\nCancelled. Nothing was deleted.")
 			return exitWith(ExitAborted, "cancelled")
 		}
 	}
@@ -174,6 +174,9 @@ func runClean(cmd *cobra.Command, g *globals, f *cleanFlags) error {
 			fmt.Fprintf(out, "\n"+catalog.WSLHint+"\n", distro)
 		}
 	}
+	if ctx.Err() != nil {
+		return exitWith(ExitAborted, "interrupted: stopped after the current file; the results above are what was done")
+	}
 	if failed {
 		return &exitError{code: ExitPartial, err: fmt.Errorf("some items could not be cleaned (see above)")}
 	}
@@ -196,6 +199,23 @@ func validateCleanFlags(f *cleanFlags) error {
 		}
 	}
 	return nil
+}
+
+// sizeText formats a total, marking upper-bound estimates.
+func sizeText(n int64, upTo bool) string {
+	if upTo && n > 0 {
+		return "up to " + bytesOrUnknown(n)
+	}
+	return bytesOrUnknown(n)
+}
+
+func anyUpTo(results []*cleaner.Result) bool {
+	for _, r := range results {
+		if r.Selected && r.UpTo && r.Bytes > 0 {
+			return true
+		}
+	}
+	return false
 }
 
 func selectedTotals(results []*cleaner.Result) ([]*cleaner.Result, int64) {
@@ -250,6 +270,9 @@ func printResults(w io.Writer, results []*cleaner.Result) {
 			tags = append(tags, "partly unreadable")
 		}
 		size := bytesOrUnknown(r.Bytes)
+		if r.UpTo && r.Bytes > 0 {
+			size = "<= " + size
+		}
 		if r.Err != "" {
 			size = "-"
 			tags = append(tags, "error: "+r.Err)
@@ -275,7 +298,11 @@ func printOutcomes(w io.Writer, rep cleanReport) {
 			fmt.Fprintf(w, "           %s\n", e)
 		}
 	}
-	fmt.Fprintf(w, "\n%s: %s\n", verb, units.Bytes(rep.Freed))
+	freed := units.Bytes(rep.Freed)
+	if rep.DryRun && anyUpTo(rep.Results) {
+		freed = "up to " + freed
+	}
+	fmt.Fprintf(w, "\n%s: %s\n", verb, freed)
 	if rep.Log != "" {
 		fmt.Fprintf(w, "Log: %s\n", rep.Log)
 	}
@@ -289,11 +316,22 @@ type cleanReport struct {
 	Log      string            `json:"log,omitempty"`
 }
 
-func confirm(w io.Writer, r io.Reader, prompt string) bool {
+// confirm asks a yes/no question. ctrl+c (ctx cancelled) counts as no:
+// the signal handler would otherwise swallow it while the read blocks.
+func confirm(ctx context.Context, w io.Writer, r io.Reader, prompt string) bool {
 	fmt.Fprint(w, prompt)
-	line, _ := bufio.NewReader(r).ReadString('\n')
-	a := strings.ToLower(strings.TrimSpace(line))
-	return a == "y" || a == "yes"
+	answer := make(chan string, 1)
+	go func() {
+		line, _ := bufio.NewReader(r).ReadString('\n')
+		answer <- line
+	}()
+	select {
+	case <-ctx.Done():
+		return false
+	case line := <-answer:
+		a := strings.ToLower(strings.TrimSpace(line))
+		return a == "y" || a == "yes"
+	}
 }
 
 func writeJSON(w io.Writer, v any) error {

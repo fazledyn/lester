@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"sort"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -48,6 +49,31 @@ type FileEntry struct {
 
 // Node returns the tree node for the entry.
 func (f FileEntry) Node() *Node { return f.node }
+
+// Refresh updates the largest-files list after part of the tree was
+// replaced by fresh (see Node.Adopt) or deleted: entries no longer in the
+// tree are dropped, and fresh's files are merged in.
+func (r *Result) Refresh(fresh *Result, keep int) {
+	var out []FileEntry
+	seen := map[*Node]bool{}
+	add := func(list []FileEntry) {
+		for _, f := range list {
+			if n := f.node; n != nil && !seen[n] && n.Attached(r.Root) {
+				seen[n] = true
+				out = append(out, f)
+			}
+		}
+	}
+	add(r.TopFiles)
+	if fresh != nil {
+		add(fresh.TopFiles)
+	}
+	sort.SliceStable(out, func(i, j int) bool { return out[i].Size > out[j].Size })
+	if keep > 0 && len(out) > keep {
+		out = out[:keep]
+	}
+	r.TopFiles = out
+}
 
 type scanner struct {
 	opt     Options

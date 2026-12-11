@@ -46,6 +46,19 @@ func exitWith(code int, format string, a ...any) error {
 	return &exitError{code: code, err: fmt.Errorf(format, a...)}
 }
 
+// tuiResult turns how an interactive screen ended into an exit code.
+func tuiResult(err error) error {
+	switch {
+	case err == nil:
+		return nil
+	case errors.Is(err, tui.ErrInterrupted):
+		return exitWith(ExitAborted, "interrupted")
+	case errors.Is(err, tui.ErrSomeFailed):
+		return exitWith(ExitPartial, "some items could not be cleaned (see the log)")
+	}
+	return exitWith(ExitError, "%v", err)
+}
+
 const banner = `Lester finds and reclaims disk space on macOS, Linux, WSL2 and Windows.
 
 Run it with no arguments for the interactive menu, or use a command below.
@@ -87,7 +100,7 @@ func newRoot(g *globals) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			return tui.Run(tuiDeps(s, g))
+			return tuiResult(tui.Run(tuiDeps(s, g)))
 		},
 	}
 	root.SetVersionTemplate(version.Short() + "\n")

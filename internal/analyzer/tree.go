@@ -69,18 +69,23 @@ func (n *Node) detach() {
 	if p == nil {
 		return
 	}
+	n.parent = nil
+	found := false
 	for i, c := range p.Children {
 		if c == n {
 			p.Children = append(p.Children[:i], p.Children[i+1:]...)
+			found = true
 			break
 		}
+	}
+	if !found {
+		return // no longer part of the tree: its size is not in the totals
 	}
 	for a := p; a != nil; a = a.parent {
 		a.Size -= n.Size
 		a.Apparent -= n.Apparent
 		a.Files -= n.Files
 	}
-	n.parent = nil
 }
 
 // Prune returns a copy of the tree limited to depth levels below n and the
@@ -109,6 +114,9 @@ func (n *Node) Adopt(fresh *Node) {
 	n.Size, n.Apparent, n.Files, n.Errors = fresh.Size, fresh.Apparent, fresh.Files, fresh.Errors
 	n.ModTime = fresh.ModTime
 	n.Folded = false
+	for _, c := range n.Children {
+		c.parent = nil // the old subtree is no longer part of the tree
+	}
 	n.Children = fresh.Children
 	for _, c := range n.Children {
 		c.parent = n

@@ -241,3 +241,19 @@ func TestSafeRemoveKeepsSockets(t *testing.T) {
 		t.Fatal("removed a socket")
 	}
 }
+
+// TestPermissionOnlyIsSkipped: when everything left in place was simply not
+// ours to delete, the result is SKIPPED, not FAILED.
+func TestPermissionOnlyIsSkipped(t *testing.T) {
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("permission semantics")
+	}
+	tr := newTree(t)
+	locked := tr.file("cache/locked/f", 10, 0)
+	os.Chmod(tr.p("cache/locked"), 0o500)
+	defer os.Chmod(tr.p("cache/locked"), 0o755)
+	r := SafeRemove(context.Background(), tr.guard(), tr.home, tr.p("cache"), RemoveOpts{KeepTop: true})
+	if r.Status != "SKIPPED" || !exists(locked) || len(r.Errors) == 0 {
+		t.Fatalf("%+v", r)
+	}
+}
