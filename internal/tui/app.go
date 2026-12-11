@@ -11,6 +11,7 @@ import (
 	"charm.land/lipgloss/v2"
 	"github.com/fazledyn/lester/internal/catalog"
 	"github.com/fazledyn/lester/internal/cleaner"
+	"github.com/fazledyn/lester/internal/elevate"
 	"github.com/fazledyn/lester/internal/oplog"
 	"github.com/fazledyn/lester/internal/platform"
 	"github.com/fazledyn/lester/internal/safety"
@@ -36,6 +37,7 @@ type Deps struct {
 	// Selection overrides for `lester clean --only/--no-elevate`.
 	Only      []string
 	NoElevate bool
+	Elev      elevate.Settings // config and whitelist for the elevated helper
 }
 
 // screen is one page of the UI.
@@ -99,10 +101,10 @@ func (a *app) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		a.stack = append(a.stack, m.s)
 		return a, m.s.Init()
 	case popMsg:
-		a.stack = a.stack[:len(a.stack)-1]
-		if len(a.stack) == 0 {
-			return a, tea.Quit
+		if len(a.stack) == 1 {
+			return a, tea.Quit // keep the last screen: it is drawn once more on the way out
 		}
+		a.stack = a.stack[:len(a.stack)-1]
 		return a, a.top().Init()
 	}
 	s, cmd := a.top().Update(msg)

@@ -9,6 +9,7 @@ import (
 	"github.com/fazledyn/lester/internal/cleaner"
 
 	"github.com/fazledyn/lester/internal/config"
+	"github.com/fazledyn/lester/internal/elevate"
 	"github.com/fazledyn/lester/internal/oplog"
 	"github.com/fazledyn/lester/internal/platform"
 	"github.com/fazledyn/lester/internal/safety"
@@ -35,7 +36,14 @@ func openSession(cmdName string) (*session, error) {
 func openSessionFor(info *platform.Info, cmdName, runID string) (*session, error) {
 	s := &session{info: info}
 	s.dirs = s.info.Dirs()
-	cfg, err := config.Load(s.dirs.Config)
+	// Under `sudo lester --allow-root`, files Lester creates in the user's
+	// home must stay the user's, or later normal runs could not write them.
+	uid, gid, underSudo := elevate.Invoker()
+	load := config.Load
+	if underSudo {
+		load = config.Read
+	}
+	cfg, err := load(s.dirs.Config)
 	if err != nil {
 		return nil, exitWith(ExitError, "config: %v", err)
 	}
@@ -46,9 +54,15 @@ func openSessionFor(info *platform.Info, cmdName, runID string) (*session, error
 	}
 	s.guard = safety.New(s.info, wl)
 	if os.Getenv("LESTER_NO_OPLOG") == "" {
+		_, statErr := os.Lstat(s.dirs.State)
 		if s.log, err = oplog.Open(s.dirs.State, cmdName, runID); err != nil {
 			fmt.Fprintln(os.Stderr, "warning: operation log unavailable:", err)
 			s.log = nil
+		} else if underSudo {
+			if os.IsNotExist(statErr) {
+				_ = os.Lchown(s.dirs.State, uid, gid) // we just created it
+			}
+			s.log.GiveTo(uid, gid)
 		}
 	}
 	return s, nil
@@ -63,6 +77,14 @@ func (s *session) targets() []*catalog.Target {
 	ts := catalog.For(s.info, s.cfg.Clean.DisabledTargets)
 	catalog.Settings{LogAgeDays: s.cfg.Clean.LogAgeDays, TmpAgeDays: s.cfg.Clean.TmpAgeDays}.Apply(ts)
 	return ts
+}
+
+// elevSettings is what the elevated helper needs from config and whitelist.
+func (s *session) elevSettings() elevate.Settings {
+	return elevate.Settings{
+		LogAgeDays: s.cfg.Clean.LogAgeDays, TmpAgeDays: s.cfg.Clean.TmpAgeDays,
+		DisabledTargets: s.cfg.Clean.DisabledTargets, Whitelist: s.guard.WhitelistPatterns(),
+	}
 }
 
 func (s *session) runID() string {
@@ -94,5 +116,6 @@ func tuiDeps(s *session, g *globals) *tui.Deps {
 		ASCII:      s.cfg.UI.ASCII,
 		FoldDirs:   s.cfg.Analyze.Fold,
 		TopFiles:   s.cfg.Analyze.TopFiles,
+		Elev:       s.elevSettings(),
 	}
 }

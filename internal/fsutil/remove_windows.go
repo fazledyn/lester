@@ -1,29 +1,25 @@
 package fsutil
 
 import (
+	"io/fs"
 	"os"
-
-	"golang.org/x/sys/windows"
 )
 
-// removeOne deletes a single file, link/junction or empty directory,
-// clearing the read-only attribute first if needed. Files held open by
+// removeIn deletes the file, link/junction or empty directory name inside
+// dir, clearing the read-only attribute first if needed. Files held open by
 // another process fail with a sharing violation and are reported as kept.
-func removeOne(p string) error {
-	err := os.Remove(p)
-	if err == nil || !os.IsPermission(err) {
+func removeIn(dir *os.Root, name string, fi fs.FileInfo) error {
+	err := dir.Remove(name)
+	if err == nil || !os.IsPermission(err) || !fi.Mode().IsRegular() || fi.Mode().Perm()&0o200 != 0 {
 		return err
 	}
-	u, convErr := windows.UTF16PtrFromString(LongPath(p))
-	if convErr != nil {
+	// Read-only regular file: make it writable, but only if the name still
+	// refers to the file examined (Chmod would follow a swapped-in link).
+	if now, lerr := dir.Lstat(name); lerr != nil || !os.SameFile(now, fi) {
 		return err
 	}
-	attrs, aErr := windows.GetFileAttributes(u)
-	if aErr != nil || attrs&windows.FILE_ATTRIBUTE_READONLY == 0 {
+	if dir.Chmod(name, 0o666) != nil {
 		return err
 	}
-	if windows.SetFileAttributes(u, attrs&^windows.FILE_ATTRIBUTE_READONLY) != nil {
-		return err
-	}
-	return os.Remove(p)
+	return dir.Remove(name)
 }

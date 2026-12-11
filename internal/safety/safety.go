@@ -61,6 +61,14 @@ func New(info *platform.Info, wl *Whitelist) *Guard {
 	return g
 }
 
+// WhitelistPatterns returns the whitelist entries as written.
+func (g *Guard) WhitelistPatterns() []string {
+	if g.whitelist == nil {
+		return nil
+	}
+	return append([]string(nil), g.whitelist.Raw...)
+}
+
 // Validate reports whether path may be deleted as part of an operation
 // confined to allowedRoot. path must lie strictly inside allowedRoot.
 func (g *Guard) Validate(path, allowedRoot string) error {
@@ -151,6 +159,18 @@ func (g *Guard) checkLexical(p string) error {
 	for _, d := range g.protected {
 		if g.within(p, d) {
 			return refuse(p, "is protected user data ("+d+")")
+		}
+	}
+	// Deleting a folder deletes everything in it, so a folder that contains
+	// protected data or a system location is protected too.
+	for _, d := range g.protected {
+		if g.strictlyWithin(d, p) {
+			return refuse(p, "contains protected user data ("+d+")")
+		}
+	}
+	for _, d := range g.deny {
+		if g.strictlyWithin(d, p) {
+			return refuse(p, "contains protected system location "+d)
 		}
 	}
 	for _, d := range g.stdFolders {

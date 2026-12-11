@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"os"
 	"os/exec"
 	"strings"
 	"syscall"
@@ -55,7 +56,7 @@ func Launch(ctx context.Context, exe string, f Files, interactive bool) error {
 		return errors.New("administrator rights need an interactive UAC prompt; run in a terminal")
 	}
 	params := strings.Join([]string{
-		HiddenCommand, "--plan", syscall.EscapeArg(f.Plan), "--result", syscall.EscapeArg(f.Result),
+		HiddenCommand, "--dir", syscall.EscapeArg(f.Dir), "--run", f.RunID,
 	}, " ")
 	verb, _ := windows.UTF16PtrFromString("runas")
 	file, err := windows.UTF16PtrFromString(exe)
@@ -107,6 +108,19 @@ func Launch(ctx context.Context, exe string, f Files, interactive bool) error {
 	return nil
 }
 
-// checkOwner: on Windows the plan lives in the user's own LOCALAPPDATA,
-// which other standard users cannot write to; ownership is not re-checked.
-func checkOwner(string, fs.FileInfo) error { return nil }
+// checkDirOwner is not needed on Windows: a standard user cannot make the
+// fixed-name, pre-created files appear in a folder they cannot write, and
+// checkFile refuses links and hardlinks.
+func checkDirOwner(string, fs.FileInfo) error { return nil }
+
+// checkFile refuses files with more than one hard link.
+func checkFile(f *os.File, _ fs.FileInfo) error {
+	var d windows.ByHandleFileInformation
+	if err := windows.GetFileInformationByHandle(windows.Handle(f.Fd()), &d); err != nil {
+		return err
+	}
+	if d.NumberOfLinks != 1 {
+		return errors.New("has other hard links")
+	}
+	return nil
+}

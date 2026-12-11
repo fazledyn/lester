@@ -137,8 +137,14 @@ func commonTargets() []*Target {
 		},
 		{
 			ID: "dev.jetbrains", Category: DevTools, Name: "JetBrains IDE caches and logs", Risk: Moderate,
-			Help:      "Index caches and logs. IDEs re-index on next start.",
-			Paths:     Paths{"darwin": {"~/Library/Caches/JetBrains/*", "~/Library/Logs/JetBrains/*"}, "linux": {"$XDG_CACHE_HOME/JetBrains/*"}, "windows": {"%LOCALAPPDATA%/JetBrains/*/caches/*", "%LOCALAPPDATA%/JetBrains/*/log/*"}},
+			Help: "Index caches and logs. IDEs re-index on next start.",
+			// Only rebuildable subfolders: the same folders also hold LocalHistory
+			// (the IDE's record of past edits), which is user data.
+			Paths: Paths{
+				"darwin":  {"~/Library/Caches/JetBrains/*/" + jetbrainsCaches, "~/Library/Logs/JetBrains/*/*"},
+				"linux":   {"$XDG_CACHE_HOME/JetBrains/*/" + jetbrainsCaches, "$XDG_CACHE_HOME/JetBrains/*/log/*"},
+				"windows": {"%LOCALAPPDATA%/JetBrains/*/" + jetbrainsCaches, "%LOCALAPPDATA%/JetBrains/*/log/*"},
+			},
 			Processes: []string{"idea", "pycharm", "goland", "webstorm", "clion", "rider", "rubymine", "phpstorm", "datagrip", "studio"},
 		},
 		{
@@ -183,3 +189,6 @@ func commonTargets() []*Target {
 		},
 	}
 }
+
+// jetbrainsCaches matches the rebuildable parts of a JetBrains system folder.
+const jetbrainsCaches = "{caches,index,jcef_cache,tmp,compile-server}/*"

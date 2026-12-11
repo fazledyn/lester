@@ -53,7 +53,19 @@ func SafeRemove(ctx context.Context, g *safety.Guard, allowedRoot, path string, 
 		o.Log.Record(oplog.Skipped, path, -1, err.Error())
 		return r
 	}
-	fi, err := os.Lstat(path)
+	// Everything below works through directory handles (os.Root), never by
+	// re-resolving path names, so a directory swapped for a symlink or
+	// junction mid-walk cannot redirect the deletion outside the target.
+	parent, err := os.OpenRoot(filepath.Dir(path))
+	if err != nil {
+		r.Status = string(oplog.Failed)
+		r.Errors = []string{err.Error()}
+		o.Log.Record(oplog.Failed, path, -1, err.Error())
+		return r
+	}
+	defer parent.Close()
+	name := filepath.Base(path)
+	fi, err := parent.Lstat(name)
 	if errors.Is(err, fs.ErrNotExist) {
 		r.Status = string(oplog.Skipped)
 		r.Errors = []string{"does not exist"}
@@ -67,7 +79,7 @@ func SafeRemove(ctx context.Context, g *safety.Guard, allowedRoot, path string, 
 	}
 	rm := &remover{o: o, r: &r, seen: map[fileID]bool{}}
 	rm.rootDev, rm.hasDev = device(fi)
-	ctxErr := rm.remove(ctx, path, fi, o.KeepTop)
+	ctxErr := rm.remove(ctx, parent, name, path, fi, o.KeepTop)
 
 	switch {
 	case o.DryRun:
@@ -115,9 +127,13 @@ func (m *remover) fail(p string, err error) {
 	}
 }
 
-// remove deletes p bottom-up. It returns only a cancellation error; per-entry
-// problems are recorded in the Result.
-func (m *remover) remove(ctx context.Context, p string, fi fs.FileInfo, keep bool) error {
+// errChanged reports an entry replaced while Lester was working on it.
+var errChanged = errors.New("changed while being cleaned (possibly replaced by a link); left alone")
+
+// remove deletes the entry name inside dir (shown to the user as p)
+// bottom-up. fi is its Lstat result, taken through dir. It returns only a
+// cancellation error; per-entry problems are recorded in the Result.
+func (m *remover) remove(ctx context.Context, dir *os.Root, name, p string, fi fs.FileInfo, keep bool) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -128,30 +144,21 @@ func (m *remover) remove(ctx context.Context, p string, fi fs.FileInfo, keep boo
 				return nil
 			}
 		}
-		ents, err := os.ReadDir(p)
+		kept, err := m.removeChildren(ctx, dir, name, p, fi)
 		if err != nil {
-			m.fail(p, err)
-			return nil
+			return err
 		}
-		before := m.r.Skipped
-		for _, e := range ents {
-			cp := filepath.Join(p, e.Name())
-			cfi, err := os.Lstat(cp)
-			if err != nil {
-				if !errors.Is(err, fs.ErrNotExist) {
-					m.fail(cp, err)
-				}
-				continue
-			}
-			if err := m.remove(ctx, cp, cfi, false); err != nil {
-				return err
-			}
-		}
-		if keep || m.r.Skipped > before {
+		if keep || kept {
 			return nil // something inside was kept, or caller keeps the top
 		}
+		// With an age limit, a directory must itself be old: a fresh empty
+		// one usually belongs to a program that is about to use it.
+		if m.o.OlderThan > 0 && m.o.Now.Sub(fi.ModTime()) < m.o.OlderThan {
+			m.r.Skipped++
+			return nil
+		}
 		if !m.o.DryRun {
-			if err := removeOne(p); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			if err := removeIn(dir, name, fi); err != nil && !errors.Is(err, fs.ErrNotExist) {
 				m.fail(p, err)
 			}
 		}
@@ -171,7 +178,7 @@ func (m *remover) remove(ctx context.Context, p string, fi fs.FileInfo, keep boo
 	var s Size
 	count(&s, fi, m.seen)
 	if !m.o.DryRun {
-		if err := removeOne(p); err != nil {
+		if err := removeIn(dir, name, fi); err != nil {
 			if !errors.Is(err, fs.ErrNotExist) {
 				m.fail(p, err)
 			}
@@ -181,4 +188,47 @@ func (m *remover) remove(ctx context.Context, p string, fi fs.FileInfo, keep boo
 	m.r.Files++
 	m.r.Freed += s.OnDisk
 	return nil
+}
+
+// removeChildren opens directory name inside dir, checks it is still the
+// directory that was examined, and removes its contents. It reports whether
+// anything was kept.
+func (m *remover) removeChildren(ctx context.Context, dir *os.Root, name, p string, fi fs.FileInfo) (kept bool, err error) {
+	before := m.r.Skipped
+	sub, err := dir.OpenRoot(name)
+	if err != nil {
+		m.fail(p, err)
+		return true, nil
+	}
+	defer sub.Close() // closed before the parent removes it (see below)
+	if now, err := sub.Stat("."); err != nil || !os.SameFile(now, fi) {
+		m.fail(p, errChanged)
+		return true, nil
+	}
+	f, err := sub.Open(".")
+	if err != nil {
+		m.fail(p, err)
+		return true, nil
+	}
+	ents, err := f.ReadDir(-1)
+	f.Close()
+	if err != nil {
+		m.fail(p, err)
+		return true, nil
+	}
+	for _, e := range ents {
+		cp := filepath.Join(p, e.Name())
+		cfi, err := sub.Lstat(e.Name())
+		if err != nil {
+			if !errors.Is(err, fs.ErrNotExist) {
+				m.fail(cp, err)
+			}
+			continue
+		}
+		if err := m.remove(ctx, sub, e.Name(), cp, cfi, false); err != nil {
+			return true, err
+		}
+	}
+	sub.Close() // Windows cannot remove a directory with an open handle
+	return m.r.Skipped > before, nil
 }

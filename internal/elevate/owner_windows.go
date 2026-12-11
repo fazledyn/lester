@@ -1,5 +1,5 @@
 package elevate
 
-// ChownToInvoker is a no-op on Windows: the elevated copy runs as the same
-// account (or an administrator), and files stay readable to the user.
-func ChownToInvoker(...string) {}
+// Invoker is not needed on Windows: files an elevated copy creates in the
+// user's profile stay accessible to the user.
+func Invoker() (uid, gid int, ok bool) { return 0, 0, false }

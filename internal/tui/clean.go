@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"time"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
@@ -49,6 +50,10 @@ type clean struct {
 	started bool
 	phase   cleanPhase
 	frame   int
+	// keysAfter ignores keys briefly after a phase change, so a key meant
+	// for the previous step (a double Enter, or the Enter that ended a sudo
+	// password and reached Lester too) cannot act on the new one.
+	keysAfter time.Time
 
 	// scan
 	total, scanned int
@@ -104,7 +109,10 @@ func (m *clean) Keys() [][2]string {
 	case phSelect:
 		return [][2]string{{"↑/↓", "move"}, {"space", "toggle"}, {"←/→", "fold"}, {"a/A", "safe/+moderate"}, {"n", "none"}, {"i", "details"}, {"enter", "review"}, {"esc", "back"}}
 	case phReview:
-		return [][2]string{{"y/enter", "clean now"}, {"↑/↓", "scroll"}, {"b/esc", "back"}}
+		if m.d.DryRun {
+			return [][2]string{{"y/enter", "dry run"}, {"↑/↓", "scroll"}, {"b/esc", "back"}}
+		}
+		return [][2]string{{"y", "delete now"}, {"↑/↓", "scroll"}, {"b/esc", "back"}}
 	case phRun:
 		return [][2]string{{"", "cleaning… please wait"}}
 	}
@@ -162,7 +170,13 @@ func (m *clean) Update(msg tea.Msg) (screen, tea.Cmd) {
 	return m, nil
 }
 
+// settle starts the key grace period after a phase change.
+func (m *clean) settle() { m.keysAfter = time.Now().Add(400 * time.Millisecond) }
+
 func (m *clean) key(k string) (screen, tea.Cmd) {
+	if time.Now().Before(m.keysAfter) {
+		return m, nil
+	}
 	switch m.phase {
 	case phScan:
 		if k == "esc" || k == "q" {
@@ -176,8 +190,13 @@ func (m *clean) key(k string) (screen, tea.Cmd) {
 			return m, nil
 		}
 		switch k {
-		case "y", "enter":
+		case "y", "Y":
 			return m, m.startRun()
+		case "enter":
+			if m.d.DryRun { // nothing is deleted: enter is fine
+				return m, m.startRun()
+			}
+			m.note = "Press y to delete permanently, or b to go back."
 		case "b", "esc", "n", "q", "left", "h":
 			m.phase = phSelect
 		}
@@ -249,6 +268,8 @@ func (m *clean) selectKey(k string) (screen, tea.Cmd) {
 		}
 		m.pg = pager{}
 		m.phase = phReview
+		m.note = ""
+		m.settle()
 	}
 	return m, nil
 }
@@ -358,7 +379,7 @@ func (m *clean) startElevation() tea.Cmd {
 	if m.d.Log != nil {
 		runID = m.d.Log.RunID
 	}
-	files, err := elevate.WritePlan(m.d.Dirs.State, elevate.Plan{RunID: runID, IDs: ids, UserHome: m.d.Info.Home})
+	files, err := elevate.WritePlan(m.d.Dirs.State, elevate.Plan{RunID: runID, IDs: ids, UserHome: m.d.Info.Home, Settings: m.d.Elev})
 	if err != nil {
 		return fail(fmt.Errorf("preparing elevation: %w", err))
 	}
@@ -366,13 +387,13 @@ func (m *clean) startElevation() tea.Cmd {
 	if cmd := elevate.TerminalCmd(m.d.Exe, files, len(ids)); cmd != nil {
 		// Hand the terminal to sudo, then come back.
 		return tea.ExecProcess(cmd, func(err error) tea.Msg {
-			outs, cerr := elevate.Collect(files, err)
+			outs, cerr := elevate.Collect(files, err, m.d.Log)
 			files.Cleanup()
 			return elevDoneMsg{outs: outs, err: cerr}
 		})
 	}
 	return func() tea.Msg { // Windows: UAC is its own window
-		outs, cerr := elevate.Collect(files, elevate.Launch(m.ctx, m.d.Exe, files, true))
+		outs, cerr := elevate.Collect(files, elevate.Launch(m.ctx, m.d.Exe, files, true), m.d.Log)
 		files.Cleanup()
 		return elevDoneMsg{outs: outs, err: cerr}
 	}
@@ -380,6 +401,7 @@ func (m *clean) startElevation() tea.Cmd {
 
 func (m *clean) finish() {
 	m.phase = phDone
+	m.settle()
 	m.freed = 0
 	for _, r := range m.order {
 		if o, ok := m.outcomes[r.ID]; ok && o.Freed > 0 {
@@ -589,7 +611,11 @@ func (m *clean) viewReview(w, h int) string {
 		}
 		b.WriteString(" " + sMark.Render(fmt.Sprintf("%d item(s) need administrator rights: %s", admin, how)) + "\n")
 	}
-	b.WriteString("\n")
+	if m.note != "" {
+		b.WriteString(" " + sWarn.Render(m.note) + "\n")
+	} else {
+		b.WriteString("\n")
+	}
 	var lines []string
 	for _, r := range m.order {
 		tag := ""

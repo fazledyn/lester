@@ -7,6 +7,7 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
@@ -147,6 +148,11 @@ func TestCleanSelectFlow(t *testing.T) {
 		t.Fatalf("expected review:\n%s", plain(s.View(100, 25)))
 	}
 	s, _ = s.Update(key("b"))
+	if m.phase != phReview {
+		t.Fatal("keys right after a phase change must be ignored")
+	}
+	m.keysAfter = time.Time{}
+	s, _ = s.Update(key("b"))
 	if m.phase != phSelect {
 		t.Fatal("b should go back to selection")
 	}
@@ -264,5 +270,50 @@ func TestPager(t *testing.T) {
 	p.key("G")
 	if out = p.render(lines, 2); !strings.HasPrefix(out, "d\ne") {
 		t.Fatalf("end: %q", out)
+	}
+}
+
+// TestPopLastScreen is the regression for a crash: closing the only screen
+// emptied the stack, and the final redraw indexed it.
+func TestPopLastScreen(t *testing.T) {
+	d := testDeps(t, t.TempDir())
+	a := newApp(d, newAbout(d))
+	_, cmd := a.Update(popMsg{})
+	if cmd == nil || len(a.stack) != 1 {
+		t.Fatalf("pop of the last screen should quit and keep it; stack=%d", len(a.stack))
+	}
+	_ = a.render() // must not panic
+}
+
+func TestReviewNeedsY(t *testing.T) {
+	d := testDeps(t, t.TempDir())
+	d.DryRun = false
+	m := newClean(d)
+	m.started = true
+	m.Update(scanDoneMsg{fakeResults()})
+	m.Update(key("enter"))
+	if m.phase != phReview {
+		t.Fatal("enter should open review")
+	}
+	m.keysAfter = time.Time{}
+	m.Update(key("enter"))
+	if m.phase != phReview || !strings.Contains(plain(m.View(100, 25)), "Press y") {
+		t.Fatal("enter must not start a real deletion")
+	}
+}
+
+func TestDoneIgnoresStrayEnter(t *testing.T) {
+	d := testDeps(t, t.TempDir())
+	m := newClean(d)
+	m.started = true
+	m.results = fakeResults()
+	m.order = m.results[:1]
+	m.Update(elevDoneMsg{})
+	if _, cmd := m.Update(key("enter")); cmd != nil || m.phase != phDone {
+		t.Fatal("an Enter arriving with the summary must not close it")
+	}
+	m.keysAfter = time.Time{}
+	if _, cmd := m.Update(key("enter")); cmd == nil {
+		t.Fatal("enter should close the summary afterwards")
 	}
 }

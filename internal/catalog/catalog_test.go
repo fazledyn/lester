@@ -137,3 +137,14 @@ func TestSystemdTargets(t *testing.T) {
 		t.Error("journal missing with systemd")
 	}
 }
+
+func TestJetBrainsKeepsLocalHistory(t *testing.T) {
+	tg := ByID("dev.jetbrains")
+	for goos, pats := range tg.Paths {
+		for _, p := range pats {
+			if strings.HasSuffix(p, "JetBrains/*") || strings.HasSuffix(p, "JetBrains/*/*") && !strings.Contains(p, "Logs") {
+				t.Errorf("%s: %s would take the whole product folder, including LocalHistory", goos, p)
+			}
+		}
+	}
+}

@@ -215,3 +215,57 @@ func TestSettingsApply(t *testing.T) {
 		t.Fatalf("%v %v", ts[0].Cmd, ts[1].OlderThan)
 	}
 }
+
+// TestFilteredScanKeepsOwnership: narrowing the scan (--only, --category,
+// disabled_targets) must not let the "everything else" sweep pick up folders
+// that belong to targets left out of it.
+func TestFilteredScanKeepsOwnership(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("uses linux-style catalog paths")
+	}
+	f := newFixture(t)
+	f.file(".cache/pip/http/a", 10000)
+	f.file(".cache/huggingface/hub/model.bin", 9000)
+	f.file(".cache/someapp/c", 7000)
+	f.eng.Claim = catalog.For(f.eng.Info, nil)
+	var only []*catalog.Target
+	for _, tg := range f.eng.Claim {
+		if tg.ID == "linux.user-caches" {
+			only = append(only, tg)
+		}
+	}
+	r := find(f.eng.Scan(context.Background(), only, nil), "linux.user-caches")
+	var got []string
+	for _, c := range r.Candidates {
+		got = append(got, filepath.Base(c.Path))
+	}
+	if len(got) != 1 || got[0] != "someapp" {
+		t.Fatalf("sweep took %v; want only someapp", got)
+	}
+}
+
+// TestNestedTargetsDoNotOverlap: snap Firefox's cache lives inside the snap
+// app-cache folder. The broad target must leave it to browser.firefox,
+// which checks whether Firefox is running.
+func TestNestedTargetsDoNotOverlap(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("uses linux-style catalog paths")
+	}
+	f := newFixture(t)
+	f.file("snap/firefox/common/.cache/mozilla/firefox/p.default/cache2/x", 5000)
+	f.file("snap/other/common/.cache/thing/y", 3000)
+	f.eng.Claim = catalog.For(f.eng.Info, nil)
+	rs := f.eng.Scan(context.Background(), f.eng.Claim, nil)
+	snap := find(rs, "linux.snap-app-caches")
+	for _, c := range snap.Candidates {
+		if strings.Contains(c.Path, "firefox") {
+			t.Fatalf("snap-app-caches claimed %s, which belongs to browser.firefox", c.Path)
+		}
+	}
+	if len(snap.Candidates) != 1 {
+		t.Fatalf("want the other snap's cache, got %v", snap.Candidates)
+	}
+	if ff := find(rs, "browser.firefox"); ff == nil || len(ff.Candidates) == 0 || ff.Selected {
+		t.Fatalf("firefox should own its cache and stay unselected while running: %+v", ff)
+	}
+}

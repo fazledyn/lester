@@ -190,3 +190,33 @@ func FuzzValidate(f *testing.F) {
 		}
 	})
 }
+
+func TestRefusesParentsOfProtected(t *testing.T) {
+	home := "/home/u"
+	goos := "linux"
+	if runtime.GOOS == "darwin" {
+		home, goos = "/Users/u", "darwin"
+	}
+	g := New(platform.Fake(goos, home, nil), nil)
+	g.resolve = func(p string) (string, error) { return p, nil }
+	g.mountPoint = func(string) bool { return false }
+	for _, p := range []string{home + "/.kube", home + "/.docker", home + "/.azure"} {
+		err := g.Validate(p, home)
+		mustRefuse(t, err, p)
+		if err != nil && !strings.Contains(err.Error(), "contains protected") {
+			t.Errorf("%s: unexpected reason %v", p, err)
+		}
+	}
+	// Siblings of protected data stay deletable.
+	if err := g.Validate(home+"/.kube/cache", home); err != nil {
+		t.Errorf(".kube/cache: %v", err)
+	}
+	if goos == "darwin" {
+		for _, p := range []string{home + "/Library/Application Support", home + "/Library/Group Containers", home + "/Library/Messages/Attachments"} {
+			mustRefuse(t, g.Validate(p, home), p)
+		}
+		if err := g.Validate(home+"/Library/Caches/com.x", home+"/Library/Caches"); err != nil {
+			t.Errorf("caches: %v", err)
+		}
+	}
+}

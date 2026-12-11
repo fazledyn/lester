@@ -64,11 +64,16 @@ type Engine struct {
 	// Elevate cleans admin-only targets in an elevated helper. nil means
 	// such targets are skipped with instructions.
 	Elevate func(ctx context.Context, ids []string, dry bool) ([]Outcome, error)
+	// Claim is every target that applies to this machine (disabled ones
+	// included). Folders they own are never swept up by broader targets,
+	// even when they are not part of this scan.
+	Claim []*catalog.Target
 }
 
 // New returns an Engine with real command execution.
 func New(info *platform.Info, g *safety.Guard, log *oplog.Log) *Engine {
-	return &Engine{Info: info, Guard: g, Log: log, Timeout: 60 * time.Second, Exec: runCommand, ExecUser: RunAsInvokingUser, Running: runningProcesses}
+	return &Engine{Info: info, Guard: g, Log: log, Timeout: 60 * time.Second, Exec: runCommand, ExecUser: RunAsInvokingUser, Running: runningProcesses,
+		Claim: catalog.For(info, nil)}
 }
 
 func runCommand(ctx context.Context, argv ...string) (string, error) {
@@ -139,10 +144,14 @@ func (e *Engine) Resolve(t *catalog.Target) ([]Candidate, error) {
 	var firstErr error
 	var out []Candidate
 	seen := map[string]bool{}
-	var excl []string
+	var excl, exclGlobs []string
 	for _, x := range t.Exclude {
 		if p, ok := e.Info.Expand(x); ok {
-			excl = append(excl, p)
+			if strings.ContainsAny(p, "*?[{") {
+				exclGlobs = append(exclGlobs, p)
+			} else {
+				excl = append(excl, p)
+			}
 		}
 	}
 	for _, raw := range t.PathsFor(e.Info.OS) {
@@ -163,7 +172,7 @@ func (e *Engine) Resolve(t *catalog.Target) ([]Candidate, error) {
 		}
 		for _, m := range matches {
 			m = filepath.Clean(m)
-			if seen[m] || under(m, excl) {
+			if seen[m] || under(m, excl) || matchesAny(m, exclGlobs) {
 				continue
 			}
 			seen[m] = true
@@ -197,6 +206,15 @@ func patternRoot(pat string) string {
 	return filepath.Clean(filepath.FromSlash(b))
 }
 
+func matchesAny(p string, globs []string) bool {
+	for _, g := range globs {
+		if ok, _ := doublestar.PathMatch(g, p); ok {
+			return true
+		}
+	}
+	return false
+}
+
 func under(p string, dirs []string) bool {
 	for _, d := range dirs {
 		if p == d || strings.HasPrefix(p, d+string(filepath.Separator)) {
@@ -218,26 +236,65 @@ type Event struct {
 func (e *Engine) Scan(ctx context.Context, targets []*catalog.Target, progress func(Event)) []*Result {
 	// Resolve everything first so overlaps can be removed before sizing.
 	results := make([]*Result, len(targets))
-	claimed := map[string]bool{}
-	var specific []string
+	inScan := map[string]bool{}
+	for _, t := range targets {
+		inScan[t.ID] = true
+	}
+	// Folders that belong to a specific target, including targets left out
+	// by --only, --category or disabled_targets: a broader target must never
+	// sweep them up, or it would bypass that target's risk level, running-app
+	// check or the user's choice to leave it alone.
+	var owned []string
+	for _, t := range e.Claim {
+		if t.Generic || inScan[t.ID] {
+			continue
+		}
+		cands, _ := e.Resolve(t)
+		for _, c := range cands {
+			owned = append(owned, c.Path)
+		}
+	}
+	type cand struct {
+		r *Result
+		c Candidate
+	}
+	var all []cand
 	for i, t := range targets {
 		r := &Result{Target: t, ID: t.ID, Name: t.Name, Category: string(t.Category), Risk: t.Risk, Root: t.Root, Hint: t.Hint}
 		r.UsesCmd = t.UsesCmd(e.Info)
 		if !t.Generic {
-			var kept []Candidate
 			cands, err := e.Resolve(t)
 			e.noteResolveErr(r, err, len(cands))
 			for _, c := range cands {
-				if !claimed[c.Path] {
-					claimed[c.Path] = true
-					kept = append(kept, c)
-					specific = append(specific, c.Path)
-				}
+				all = append(all, cand{r, c})
 			}
-			r.Candidates = kept
 		}
 		results[i] = r
 	}
+	// A specific candidate that contains another target's folder is dropped
+	// (that target handles the inner part, with its own checks); identical
+	// paths go to the first target.
+	claimed := map[string]bool{}
+	var specific []string
+	for i, x := range all {
+		if claimed[x.c.Path] || strictlyContainsAny(x.c.Path, owned) {
+			continue
+		}
+		inner := false
+		for j, y := range all {
+			if j != i && y.r != x.r && strictlyContains(x.c.Path, y.c.Path) {
+				inner = true
+				break
+			}
+		}
+		if inner {
+			continue
+		}
+		claimed[x.c.Path] = true
+		specific = append(specific, x.c.Path)
+		x.r.Candidates = append(x.r.Candidates, x.c)
+	}
+	specific = append(specific, owned...)
 	for _, r := range results {
 		if !r.Target.Generic {
 			continue
@@ -299,6 +356,20 @@ func (e *Engine) noteResolveErr(r *Result, err error, found int) {
 func containsAny(dir string, paths []string) bool {
 	for _, p := range paths {
 		if p == dir || strings.HasPrefix(p, dir+string(filepath.Separator)) {
+			return true
+		}
+	}
+	return false
+}
+
+// strictlyContains reports whether p lies inside dir (not dir itself).
+func strictlyContains(dir, p string) bool {
+	return strings.HasPrefix(p, dir+string(filepath.Separator))
+}
+
+func strictlyContainsAny(dir string, paths []string) bool {
+	for _, p := range paths {
+		if strictlyContains(dir, p) {
 			return true
 		}
 	}

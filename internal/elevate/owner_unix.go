@@ -7,16 +7,13 @@ import (
 	"strconv"
 )
 
-// ChownToInvoker gives files the elevated copy may have created (log,
-// config) back to the user who ran sudo, so later unprivileged runs can
-// still write them. Missing paths are ignored.
-func ChownToInvoker(paths ...string) {
+// Invoker returns the user and group that ran `sudo lester`, when Lester
+// runs as root under sudo.
+func Invoker() (uid, gid int, ok bool) {
+	if os.Geteuid() != 0 {
+		return 0, 0, false
+	}
 	uid, err1 := strconv.Atoi(os.Getenv("SUDO_UID"))
 	gid, err2 := strconv.Atoi(os.Getenv("SUDO_GID"))
-	if err1 != nil || err2 != nil {
-		return
-	}
-	for _, p := range paths {
-		_ = os.Lchown(p, uid, gid)
-	}
+	return uid, gid, err1 == nil && err2 == nil && uid != 0
 }

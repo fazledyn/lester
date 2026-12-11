@@ -18,7 +18,7 @@ import (
 // TUI suspends itself around it).
 func TerminalCmd(exe string, f Files, count int) *exec.Cmd {
 	prompt := fmt.Sprintf("Lester needs administrator rights for %d item(s). Password for %%u: ", count)
-	cmd := exec.Command("sudo", "-p", prompt, "--", exe, HiddenCommand, "--plan", f.Plan, "--result", f.Result)
+	cmd := exec.Command("sudo", "-p", prompt, "--", exe, HiddenCommand, "--dir", f.Dir, "--run", f.RunID)
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
 	return cmd
 }
@@ -33,7 +33,7 @@ func Launch(ctx context.Context, exe string, f Files, interactive bool) error {
 	if !interactive {
 		args = append(args, "-n")
 	}
-	args = append(args, "--", exe, HiddenCommand, "--plan", f.Plan, "--result", f.Result)
+	args = append(args, "--", exe, HiddenCommand, "--dir", f.Dir, "--run", f.RunID)
 	cmd := exec.CommandContext(ctx, "sudo", args...)
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
 	if err := cmd.Run(); err != nil {
@@ -46,22 +46,44 @@ func Launch(ctx context.Context, exe string, f Files, interactive bool) error {
 	return nil
 }
 
-// checkOwner: the plan must belong to the user who invoked sudo and be
-// private to them.
-func checkOwner(path string, fi fs.FileInfo) error {
+// invokerUID is the user who ran sudo (or the current user without sudo).
+func invokerUID() uint32 {
+	if v, err := strconv.ParseUint(os.Getenv("SUDO_UID"), 10, 32); err == nil {
+		return uint32(v)
+	}
+	return uint32(os.Getuid())
+}
+
+// checkDirOwner: the state folder must belong to the invoking user and not
+// be writable by anyone else, who could otherwise plant files in it.
+func checkDirOwner(path string, fi fs.FileInfo) error {
 	st, ok := fi.Sys().(*syscall.Stat_t)
 	if !ok {
-		return errors.New("cannot read plan owner")
+		return errors.New("cannot read folder owner")
+	}
+	if st.Uid != invokerUID() {
+		return fmt.Errorf("%s is not owned by the invoking user", path)
+	}
+	if fi.Mode().Perm()&0o022 != 0 {
+		return fmt.Errorf("%s is writable by other users", path)
+	}
+	return nil
+}
+
+// checkFile: private to the invoking user, one link only.
+func checkFile(_ *os.File, fi fs.FileInfo) error {
+	st, ok := fi.Sys().(*syscall.Stat_t)
+	if !ok {
+		return errors.New("cannot read file owner")
+	}
+	if st.Uid != invokerUID() {
+		return errors.New("not owned by the invoking user")
 	}
 	if fi.Mode().Perm()&0o077 != 0 {
-		return fmt.Errorf("plan %s is readable by others", path)
+		return errors.New("readable or writable by other users")
 	}
-	want := os.Getenv("SUDO_UID")
-	if want == "" {
-		want = strconv.Itoa(os.Getuid())
-	}
-	if strconv.FormatUint(uint64(st.Uid), 10) != want {
-		return fmt.Errorf("plan %s is not owned by the invoking user", path)
+	if st.Nlink != 1 {
+		return errors.New("has other hard links")
 	}
 	return nil
 }

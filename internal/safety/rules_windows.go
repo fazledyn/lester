@@ -28,6 +28,9 @@ func rules(g *Guard, info *platform.Info) {
 		filepath.Join(sysDrive, "$Recycle.Bin"), // emptied via the Shell API only
 		filepath.Join(sysDrive, "Recovery"),
 		filepath.Join(sysDrive, "pagefile.sys"), filepath.Join(sysDrive, "hiberfil.sys"), filepath.Join(sysDrive, "swapfile.sys"),
+		filepath.Join(sysDrive, "Boot"), filepath.Join(sysDrive, "EFI"),
+		filepath.Join(sysDrive, "bootmgr"), filepath.Join(sysDrive, "BOOTNXT"),
+		filepath.Join(users, "Default"), filepath.Join(users, "All Users"),
 	}
 	g.allow = []string{
 		filepath.Join(win, "Temp"),

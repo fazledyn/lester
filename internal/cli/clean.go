@@ -351,7 +351,7 @@ func elevator(s *session, w io.Writer) func(context.Context, []string, bool) ([]
 			exe = r
 		}
 		files, err := elevate.WritePlan(s.dirs.State, elevate.Plan{
-			RunID: s.runID(), IDs: ids, DryRun: dry, UserHome: s.info.Home,
+			RunID: s.runID(), IDs: ids, DryRun: dry, UserHome: s.info.Home, Settings: s.elevSettings(),
 		})
 		if err != nil {
 			return nil, fmt.Errorf("preparing elevation: %w", err)
@@ -363,7 +363,7 @@ func elevator(s *session, w io.Writer) func(context.Context, []string, bool) ([]
 			how = "Windows will ask for permission."
 		}
 		fmt.Fprintf(w, "\r\033[K%d item(s) need administrator rights: %s\n", len(ids), how)
-		got, err := elevate.Collect(files, elevate.Launch(ctx, exe, files, isTerminal(os.Stdin)))
+		got, err := elevate.Collect(files, elevate.Launch(ctx, exe, files, isTerminal(os.Stdin)), s.log)
 		if err != nil {
 			return nil, err
 		}

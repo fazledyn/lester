@@ -21,9 +21,23 @@ func dropToInvokingUser(cmd *exec.Cmd) error {
 	if err1 != nil || err2 != nil {
 		return fmt.Errorf("cannot determine the invoking user")
 	}
-	cmd.SysProcAttr = &syscall.SysProcAttr{Credential: &syscall.Credential{Uid: uint32(uid), Gid: uint32(gid)}}
-	if u, err := user.LookupId(strconv.FormatUint(uid, 10)); err == nil {
-		cmd.Env = append(cmd.Env, "HOME="+u.HomeDir, "USER="+u.Username, "LOGNAME="+u.Username)
+	// Fail closed: without the user's home and groups the command would act
+	// on root's files, or lack access the user has (e.g. the docker group).
+	u, err := user.LookupId(strconv.FormatUint(uid, 10))
+	if err != nil {
+		return fmt.Errorf("cannot look up the invoking user: %w", err)
 	}
+	gids, err := u.GroupIds()
+	if err != nil {
+		return fmt.Errorf("cannot look up the invoking user's groups: %w", err)
+	}
+	var groups []uint32
+	for _, g := range gids {
+		if n, err := strconv.ParseUint(g, 10, 32); err == nil {
+			groups = append(groups, uint32(n))
+		}
+	}
+	cmd.SysProcAttr = &syscall.SysProcAttr{Credential: &syscall.Credential{Uid: uint32(uid), Gid: uint32(gid), Groups: groups}}
+	cmd.Env = append(cmd.Env, "HOME="+u.HomeDir, "USER="+u.Username, "LOGNAME="+u.Username)
 	return nil
 }

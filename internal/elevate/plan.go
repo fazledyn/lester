@@ -15,7 +15,10 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"regexp"
 	"time"
+
+	"github.com/fazledyn/lester/internal/oplog"
 )
 
 // HiddenCommand is the internal subcommand the elevated copy runs.
@@ -32,6 +35,17 @@ type Plan struct {
 	DryRun   bool      `json:"dry_run"`
 	UserHome string    `json:"user_home"`
 	Created  time.Time `json:"created"`
+	// Settings carries the user's config and whitelist, so the elevated
+	// copy never reads files from the user's folders as root.
+	Settings Settings `json:"settings"`
+}
+
+// Settings is the part of the user's configuration the helper needs.
+type Settings struct {
+	LogAgeDays      int      `json:"log_age_days"`
+	TmpAgeDays      int      `json:"tmp_age_days"`
+	DisabledTargets []string `json:"disabled_targets,omitempty"`
+	Whitelist       []string `json:"whitelist,omitempty"` // patterns as written
 }
 
 // Outcome mirrors cleaner.Outcome (kept separate to avoid an import cycle).
@@ -49,19 +63,28 @@ type Result struct {
 	RunID    string    `json:"run_id"`
 	Outcomes []Outcome `json:"outcomes"`
 	Error    string    `json:"error,omitempty"`
+	Log      []string  `json:"log,omitempty"` // operation-log lines for the parent to append
 }
 
 // MaxPlanAge rejects stale plan files.
 const MaxPlanAge = 10 * time.Minute
 
 // Files are the plan and result paths for one elevation.
-type Files struct{ Plan, Result string }
+type Files struct{ Dir, RunID, Plan, Result string }
+
+var runIDPattern = regexp.MustCompile(`^[0-9a-f]{6,32}$`)
+
+func planName(runID string) string   { return "elevate-" + runID + ".plan.json" }
+func resultName(runID string) string { return "elevate-" + runID + ".result.json" }
 
 // WritePlan creates the plan file (0600) and an empty, user-owned result
 // file in dir, so the elevated copy never has to create files itself.
 func WritePlan(dir string, p Plan) (Files, error) {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return Files{}, err
+	}
+	if !runIDPattern.MatchString(p.RunID) {
+		return Files{}, fmt.Errorf("bad run id %q", p.RunID)
 	}
 	p.Format = FormatVersion
 	p.Created = time.Now()
@@ -70,8 +93,9 @@ func WritePlan(dir string, p Plan) (Files, error) {
 		return Files{}, err
 	}
 	f := Files{
-		Plan:   filepath.Join(dir, "elevate-"+p.RunID+".plan.json"),
-		Result: filepath.Join(dir, "elevate-"+p.RunID+".result.json"),
+		Dir: dir, RunID: p.RunID,
+		Plan:   filepath.Join(dir, planName(p.RunID)),
+		Result: filepath.Join(dir, resultName(p.RunID)),
 	}
 	if err := writeExclusive(f.Plan, b, 0o600); err != nil {
 		return Files{}, err
@@ -102,35 +126,6 @@ func (f Files) Cleanup() {
 	_ = removeFile(f.Result)
 }
 
-// ReadPlan loads and checks a plan file on the elevated side.
-func ReadPlan(path string) (Plan, error) {
-	var p Plan
-	fi, err := os.Lstat(path)
-	if err != nil {
-		return p, err
-	}
-	if !fi.Mode().IsRegular() {
-		return p, errors.New("plan is not a regular file")
-	}
-	if err := checkOwner(path, fi); err != nil {
-		return p, err
-	}
-	b, err := os.ReadFile(path)
-	if err != nil {
-		return p, err
-	}
-	if err := json.Unmarshal(b, &p); err != nil {
-		return p, fmt.Errorf("plan: %w", err)
-	}
-	if p.Format != FormatVersion {
-		return p, fmt.Errorf("plan format %d, expected %d (mixed Lester versions?)", p.Format, FormatVersion)
-	}
-	if age := time.Since(p.Created); age > MaxPlanAge || age < -time.Minute {
-		return p, errors.New("plan is stale")
-	}
-	return p, nil
-}
-
 // ReadResult loads what the elevated copy wrote.
 func ReadResult(path string) (Result, error) {
 	var r Result
@@ -147,36 +142,14 @@ func ReadResult(path string) (Result, error) {
 	return r, nil
 }
 
-// WriteResult fills the result file the parent pre-created. It refuses to
-// follow links or create files.
-func WriteResult(path string, r Result) error {
-	r.Format = FormatVersion
-	fi, err := os.Lstat(path)
-	if err != nil {
-		return err
-	}
-	if !fi.Mode().IsRegular() {
-		return errors.New("result is not a regular file")
-	}
-	b, err := json.Marshal(r)
-	if err != nil {
-		return err
-	}
-	fh, err := os.OpenFile(path, os.O_WRONLY|os.O_TRUNC, 0)
-	if err != nil {
-		return err
-	}
-	if _, err := fh.Write(b); err != nil {
-		fh.Close()
-		return err
-	}
-	return fh.Close()
-}
-
 // Collect reads the helper's outcomes after it ran. launchErr is the error
 // from starting it (sudo/UAC); it only matters if no result was written.
-func Collect(f Files, launchErr error) ([]Outcome, error) {
+// The helper's operation-log lines are appended to log.
+func Collect(f Files, launchErr error, log *oplog.Log) ([]Outcome, error) {
 	res, readErr := ReadResult(f.Result)
+	if readErr == nil {
+		log.Append(res.Log)
+	}
 	switch {
 	case launchErr != nil && readErr != nil:
 		return nil, launchErr

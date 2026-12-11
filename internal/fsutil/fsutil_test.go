@@ -133,9 +133,55 @@ func TestSafeRemoveOlderThan(t *testing.T) {
 	tr := newTree(t)
 	old := tr.file("tmp/old/f", 10, 72*time.Hour)
 	young := tr.file("tmp/new/f", 10, 0)
+	ago := time.Now().Add(-72 * time.Hour)
+	os.Chtimes(tr.p("tmp/old"), ago, ago)
+	os.MkdirAll(tr.p("tmp/fresh-empty"), 0o755) // just created by some program
 	r := SafeRemove(context.Background(), tr.guard(), tr.home, tr.p("tmp"), RemoveOpts{KeepTop: true, OlderThan: 24 * time.Hour})
-	if exists(old) || exists(tr.p("tmp/old")) || !exists(young) || r.Skipped != 1 {
+	if exists(old) || exists(tr.p("tmp/old")) || !exists(young) || !exists(tr.p("tmp/fresh-empty")) || r.Skipped != 2 {
 		t.Fatalf("%+v", r)
+	}
+}
+
+// TestSwappedDirectory simulates the race where a directory is replaced by
+// a link to somewhere else after it was examined: the walk must notice and
+// leave the link target alone.
+func TestSwappedDirectory(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("needs symlink privileges")
+	}
+	tr := newTree(t)
+	victim := tr.file("outside/secret", 10, 0)
+	tr.file("cache/d/f", 10, 0)
+	parent, err := os.OpenRoot(tr.p("cache"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer parent.Close()
+	fi, _ := parent.Lstat("d") // examined while still a directory...
+	os.RemoveAll(tr.p("cache/d"))
+	if err := os.Symlink(tr.p("outside"), tr.p("cache/d")); err != nil { // ...then swapped
+		t.Fatal(err)
+	}
+	r := Result{}
+	m := &remover{o: RemoveOpts{Now: time.Now()}, r: &r, seen: map[fileID]bool{}}
+	m.remove(context.Background(), parent, "d", tr.p("cache/d"), fi, false)
+	if !exists(victim) {
+		t.Fatal("followed the swapped-in link and deleted outside the target")
+	}
+	if r.Skipped == 0 || len(r.Errors) == 0 {
+		t.Fatalf("swap not reported: %+v", r)
+	}
+
+	// A link to another directory inside the same parent passes os.Root's
+	// containment, so the identity check must catch it.
+	keep := tr.file("cache/other/f", 10, 0)
+	os.Remove(tr.p("cache/d"))
+	os.Symlink("other", tr.p("cache/d"))
+	r = Result{}
+	m = &remover{o: RemoveOpts{Now: time.Now()}, r: &r, seen: map[fileID]bool{}}
+	m.remove(context.Background(), parent, "d", tr.p("cache/d"), fi, false)
+	if !exists(keep) || len(r.Errors) == 0 || !strings.Contains(r.Errors[0], "changed while being cleaned") {
+		t.Fatalf("in-root swap not caught: %+v", r)
 	}
 }
 

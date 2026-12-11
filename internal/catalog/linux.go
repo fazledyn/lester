@@ -108,8 +108,11 @@ func linuxTargets() []*Target {
 		},
 		{
 			ID: "linux.tmp", Category: System, Name: "Old temporary files", Risk: Advanced, OS: lin, Root: true,
-			Help:      "Files in /tmp and /var/tmp untouched for 10 days. Sockets and pipes are always kept.",
-			Paths:     Paths{"linux": {"/tmp/*", "/var/tmp/*"}},
+			Help:  "Files in /tmp and /var/tmp untouched for 10 days. Sockets and pipes are always kept.",
+			Paths: Paths{"linux": {"/tmp/*", "/var/tmp/*"}},
+			// X11/ICE socket folders are made at boot and must survive;
+			// systemd-private-* belong to running services (PrivateTmp).
+			Exclude:   []string{"/tmp/.*-unix", "/tmp/systemd-private-*", "/var/tmp/systemd-private-*"},
 			OlderThan: 10 * 24 * time.Hour,
 		},
 	}

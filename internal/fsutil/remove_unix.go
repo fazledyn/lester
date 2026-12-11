@@ -2,7 +2,11 @@
 
 package fsutil
 
-import "os"
+import (
+	"io/fs"
+	"os"
+)
 
-// removeOne unlinks a single file, link or empty directory.
-func removeOne(p string) error { return os.Remove(p) }
+// removeIn unlinks the file, link or empty directory name inside dir
+// (unlinkat on the directory handle: links are removed, never followed).
+func removeIn(dir *os.Root, name string, _ fs.FileInfo) error { return dir.Remove(name) }

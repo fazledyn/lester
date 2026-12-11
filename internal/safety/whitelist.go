@@ -58,6 +58,18 @@ func LoadWhitelist(info *platform.Info, dir string) (*Whitelist, error) {
 	return w, nil
 }
 
+// WhitelistFromPatterns builds a whitelist from patterns as written (the
+// elevated helper gets them in its plan instead of reading the file).
+func WhitelistFromPatterns(info *platform.Info, raws []string) (*Whitelist, error) {
+	w := &Whitelist{Path: "(from plan)", fold: info.OS != "linux"}
+	for _, raw := range raws {
+		if err := w.add(info, raw); err != nil {
+			return nil, fmt.Errorf("whitelist: %w", err)
+		}
+	}
+	return w, nil
+}
+
 func (w *Whitelist) add(info *platform.Info, raw string) error {
 	exp, ok := info.Expand(raw)
 	if !ok {

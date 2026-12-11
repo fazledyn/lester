@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
@@ -40,6 +41,54 @@ type Log struct {
 	RunID string
 	cmd   string
 	now   func() time.Time
+	mem   []string // Memory logs collect lines here instead of a file
+	inMem bool
+	owner *[2]int // give a newly created log file to this uid/gid
+}
+
+// GiveTo makes the log file belong to uid/gid when Lester (running as root
+// under sudo) creates it, so the user's normal runs can keep writing it.
+func (l *Log) GiveTo(uid, gid int) {
+	if l != nil {
+		l.owner = &[2]int{uid, gid}
+	}
+}
+
+// Memory returns a log that keeps lines in memory (see Lines). The elevated
+// helper uses it so that it never writes into the user's folders as root;
+// the parent appends the lines to the real log.
+func Memory(cmd, runID string) *Log {
+	return &Log{RunID: runID, cmd: cmd, now: time.Now, inMem: true}
+}
+
+// Lines returns what a Memory log collected.
+func (l *Log) Lines() []string {
+	if l == nil {
+		return nil
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return append([]string(nil), l.mem...)
+}
+
+// Append writes lines produced elsewhere (by the elevated helper). Each is
+// reduced to a single line.
+func (l *Log) Append(lines []string) {
+	if l == nil || len(lines) == 0 {
+		return
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	var b strings.Builder
+	for _, ln := range lines {
+		b.WriteString(oneLine(ln) + "\n")
+	}
+	l.write(b.String())
+}
+
+// oneLine escapes line breaks so a file name cannot forge log lines.
+func oneLine(s string) string {
+	return strings.NewReplacer("\n", `\n`, "\r", `\r`).Replace(s)
 }
 
 // NewRunID returns a short random run identifier.
@@ -76,7 +125,9 @@ func (l *Log) Record(st Status, path string, bytes int64, detail string) error {
 	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	l.rotate()
+	if !l.inMem {
+		l.rotate()
+	}
 	extra := ""
 	switch {
 	case bytes >= 0 && detail != "":
@@ -86,14 +137,28 @@ func (l *Log) Record(st Status, path string, bytes int64, detail string) error {
 	case detail != "":
 		extra = fmt.Sprintf(" (%s)", detail)
 	}
-	line := fmt.Sprintf("%s run=%s %s %s %s%s\n",
-		l.now().UTC().Format(time.RFC3339), l.RunID, l.cmd, st, path, extra)
+	line := oneLine(fmt.Sprintf("%s run=%s %s %s %s%s",
+		l.now().UTC().Format(time.RFC3339), l.RunID, l.cmd, st, path, extra))
+	if l.inMem {
+		l.mem = append(l.mem, line)
+		return nil
+	}
+	return l.write(line + "\n")
+}
+
+func (l *Log) write(s string) error {
+	if l.inMem {
+		return nil
+	}
 	f, err := os.OpenFile(l.path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644)
 	if err != nil {
 		return err
 	}
 	defer f.Close()
-	_, err = f.WriteString(line)
+	if l.owner != nil {
+		_ = f.Chown(l.owner[0], l.owner[1]) // on the open handle: never follows a link
+	}
+	_, err = f.WriteString(s)
 	return err
 }
 

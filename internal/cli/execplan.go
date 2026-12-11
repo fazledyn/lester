@@ -3,42 +3,49 @@ package cli
 import (
 	"context"
 	"errors"
-	"fmt"
 	"os"
 	"os/signal"
 	"path/filepath"
-	"strings"
 
 	"github.com/fazledyn/lester/internal/catalog"
 	"github.com/fazledyn/lester/internal/cleaner"
-	"github.com/fazledyn/lester/internal/config"
 	"github.com/fazledyn/lester/internal/elevate"
 	"github.com/fazledyn/lester/internal/oplog"
 	"github.com/fazledyn/lester/internal/platform"
+	"github.com/fazledyn/lester/internal/safety"
 	"github.com/spf13/cobra"
 )
 
 // newExecPlanCmd is the hidden command the elevated copy of Lester runs.
-// It trusts nothing from the unprivileged side except a list of catalog IDs.
+// It trusts nothing from the unprivileged side except a list of catalog IDs
+// and the user's settings, and it reads and writes no files other than the
+// plan and result (see elevate.Helper).
 func newExecPlanCmd() *cobra.Command {
-	var planPath, resultPath string
+	var dir, runID string
 	cmd := &cobra.Command{
 		Use:         elevate.HiddenCommand,
 		Hidden:      true,
 		Args:        cobra.NoArgs,
 		Annotations: map[string]string{"allowRoot": "1"},
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			if planPath == "" || resultPath == "" {
+			if dir == "" || runID == "" {
 				return exitWith(ExitUsage, "internal command; not for direct use")
 			}
-			res, err := execPlan(planPath, resultPath)
+			info := platform.Detect()
+			if !info.IsElevated {
+				return exitWith(ExitError, "must run with administrator rights")
+			}
+			// Nothing is written unless the folder and files pass every check.
+			h, err := elevate.OpenHelper(dir, runID)
+			if err != nil {
+				return exitWith(ExitError, "%v", err)
+			}
+			defer h.Close()
+			res, err := execPlan(info, h)
 			if err != nil {
 				res.Error = err.Error()
 			}
-			if werr := elevate.WriteResult(resultPath, res); werr != nil {
-				if err != nil {
-					return exitWith(ExitError, "%v (and writing the result failed: %v)", err, werr)
-				}
+			if werr := h.WriteResult(res); werr != nil {
 				return exitWith(ExitError, "writing result: %v", werr)
 			}
 			if err != nil {
@@ -47,45 +54,36 @@ func newExecPlanCmd() *cobra.Command {
 			return nil
 		},
 	}
-	cmd.Flags().StringVar(&planPath, "plan", "", "")
-	cmd.Flags().StringVar(&resultPath, "result", "", "")
+	cmd.Flags().StringVar(&dir, "dir", "", "")
+	cmd.Flags().StringVar(&runID, "run", "", "")
 	return cmd
 }
 
-func execPlan(planPath, resultPath string) (elevate.Result, error) {
-	var res elevate.Result
-	info := platform.Detect()
-	if !info.IsElevated {
-		return res, errors.New("must run with administrator rights")
-	}
-	plan, err := elevate.ReadPlan(planPath)
+func execPlan(info *platform.Info, h *elevate.Helper) (res elevate.Result, err error) {
+	plan, err := h.ReadPlan()
 	if err != nil {
 		return res, err
 	}
 	res.RunID = plan.RunID
 	// On Windows the elevated account can differ from the user's (UAC
 	// over-the-shoulder credentials): act on the requesting user's folders.
-	if info.OS == "windows" && plan.UserHome != "" {
-		info.Home = plan.UserHome
+	if info.OS == "windows" && filepath.IsAbs(plan.UserHome) {
+		info.Home = filepath.Clean(plan.UserHome)
 	}
-	// Plan and result must sit in that user's Lester state directory.
-	state := filepath.Clean(info.Dirs().State)
-	for _, p := range []string{planPath, resultPath} {
-		if !strings.EqualFold(filepath.Dir(filepath.Clean(p)), state) {
-			return res, fmt.Errorf("%s is not in %s", p, state)
-		}
-	}
-
-	s, err := openSessionFor(info, "clean", plan.RunID)
+	wl, err := safety.WhitelistFromPatterns(info, plan.Settings.Whitelist)
 	if err != nil {
 		return res, err
 	}
-	defer elevate.ChownToInvoker(s.dirs.Config, filepath.Join(s.dirs.Config, config.FileName),
-		s.dirs.State, filepath.Join(s.dirs.State, oplog.FileName))
+	guard := safety.New(info, wl)
+	log := oplog.Memory("clean", plan.RunID) // lines go back in the result
+	defer func() { res.Log = log.Lines() }()
 
-	// Only admin targets that exist on this machine may run here.
+	// Only admin targets that exist on this machine may run here. Ages are
+	// clamped so a plan cannot make root delete brand-new files of others.
+	ts := catalog.For(info, plan.Settings.DisabledTargets)
+	catalog.Settings{LogAgeDays: max(plan.Settings.LogAgeDays, 1), TmpAgeDays: max(plan.Settings.TmpAgeDays, 1)}.Apply(ts)
 	allowed := map[string]*catalog.Target{}
-	for _, t := range s.targets() {
+	for _, t := range ts {
 		if t.Root && !t.Hint {
 			allowed[t.ID] = t
 		}
@@ -99,10 +97,13 @@ func execPlan(planPath, resultPath string) (elevate.Result, error) {
 				Errors: []string{"not an administrator target on this machine"}})
 		}
 	}
+	if len(targets) == 0 && len(plan.IDs) == 0 {
+		return res, errors.New("empty plan")
+	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
-	eng := cleaner.New(s.info, s.guard, s.log)
+	eng := cleaner.New(info, guard, log)
 	results := eng.Scan(ctx, targets, nil)
 	found := map[string]bool{}
 	for _, r := range results {

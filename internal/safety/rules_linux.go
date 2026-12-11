@@ -8,6 +8,7 @@ func rules(g *Guard, info *platform.Info) {
 		"/bin", "/sbin", "/lib", "/lib32", "/lib64", "/libx32", "/usr", "/etc", "/boot", "/proc",
 		"/sys", "/dev", "/run", "/root", "/srv", "/opt", "/snap", "/lost+found",
 		"/var/lib", "/var/spool", "/var/mail",
+		"/nix", "/efi", "/swapfile", "/swap.img", "/swap",
 	}
 	g.allow = []string{
 		"/var/lib/systemd/coredump",

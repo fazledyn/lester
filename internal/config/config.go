@@ -69,11 +69,20 @@ ascii = false              # ASCII-only bars and checkboxes
 
 // Load reads dir/config.toml over the defaults. A missing file is created
 // from the commented template; a malformed one is an error.
-func Load(dir string) (Config, error) {
+func Load(dir string) (Config, error) { return load(dir, true) }
+
+// Read is Load without creating the template (used when running as root,
+// which must not leave root-owned files in the user's home).
+func Read(dir string) (Config, error) { return load(dir, false) }
+
+func load(dir string, create bool) (Config, error) {
 	c := Default()
 	p := filepath.Join(dir, FileName)
 	b, err := os.ReadFile(p)
 	if errors.Is(err, fs.ErrNotExist) {
+		if !create {
+			return c, nil
+		}
 		if mkErr := os.MkdirAll(dir, 0o755); mkErr == nil {
 			_ = os.WriteFile(p, []byte(template), 0o644)
 		}
