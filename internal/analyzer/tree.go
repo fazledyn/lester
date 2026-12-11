@@ -100,3 +100,22 @@ func (n *Node) Prune(depth, top int) *Node {
 	}
 	return &cp
 }
+
+// Adopt replaces n's contents with a fresh scan of the same directory
+// (unfolding a folded directory, or rescanning), and corrects the totals of
+// every ancestor by the difference.
+func (n *Node) Adopt(fresh *Node) {
+	dSize, dApp, dFiles := fresh.Size-n.Size, fresh.Apparent-n.Apparent, fresh.Files-n.Files
+	n.Size, n.Apparent, n.Files, n.Errors = fresh.Size, fresh.Apparent, fresh.Files, fresh.Errors
+	n.ModTime = fresh.ModTime
+	n.Folded = false
+	n.Children = fresh.Children
+	for _, c := range n.Children {
+		c.parent = n
+	}
+	for a := n.parent; a != nil; a = a.parent {
+		a.Size += dSize
+		a.Apparent += dApp
+		a.Files += dFiles
+	}
+}

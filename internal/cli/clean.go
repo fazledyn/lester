@@ -14,6 +14,7 @@ import (
 	"github.com/fazledyn/lester/internal/catalog"
 	"github.com/fazledyn/lester/internal/cleaner"
 	"github.com/fazledyn/lester/internal/elevate"
+	"github.com/fazledyn/lester/internal/tui"
 	"github.com/fazledyn/lester/internal/units"
 	"github.com/spf13/cobra"
 )
@@ -74,6 +75,19 @@ func runClean(cmd *cobra.Command, g *globals, f *cleanFlags) error {
 	if err != nil {
 		return err
 	}
+	if interactive(g) {
+		d := tuiDeps(s, g)
+		d.Aggressive = f.aggressive || d.Aggressive
+		d.Only, d.NoElevate = f.only, f.noElevate
+		d.Targets = s.targets()
+		if len(f.only) > 0 {
+			d.Targets = filterTargets(d.Targets, func(t *catalog.Target) bool { return contains(f.only, t.ID) })
+		}
+		if len(f.categories) > 0 {
+			d.Targets = filterTargets(d.Targets, func(t *catalog.Target) bool { return contains(f.categories, string(t.Category)) })
+		}
+		return tui.RunClean(d)
+	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
 
@@ -105,7 +119,7 @@ func runClean(cmd *cobra.Command, g *globals, f *cleanFlags) error {
 	if ctx.Err() != nil {
 		return exitWith(ExitAborted, "interrupted")
 	}
-	applySelection(results, f, s.info.IsElevated)
+	cleaner.ApplySelection(results, f.only, f.noElevate, s.info.IsElevated)
 
 	sel, selBytes := selectedTotals(results)
 	if !g.JSON {
@@ -182,18 +196,6 @@ func validateCleanFlags(f *cleanFlags) error {
 		}
 	}
 	return nil
-}
-
-// applySelection adjusts the engine's preselection for explicit flags.
-func applySelection(results []*cleaner.Result, f *cleanFlags, elevated bool) {
-	for _, r := range results {
-		if len(f.only) > 0 {
-			r.Selected = !r.Hint && contains(f.only, r.ID)
-		}
-		if r.Root && (f.noElevate || (!elevated && len(f.only) == 0)) {
-			r.Selected = false
-		}
-	}
 }
 
 func selectedTotals(results []*cleaner.Result) ([]*cleaner.Result, int64) {
@@ -361,18 +363,12 @@ func elevator(s *session, w io.Writer) func(context.Context, []string, bool) ([]
 			how = "Windows will ask for permission."
 		}
 		fmt.Fprintf(w, "\r\033[K%d item(s) need administrator rights: %s\n", len(ids), how)
-		launchErr := elevate.Launch(ctx, exe, files, isTerminal(os.Stdin))
-		res, readErr := elevate.ReadResult(files.Result)
-		switch {
-		case launchErr != nil && readErr != nil:
-			return nil, launchErr
-		case readErr != nil:
-			return nil, readErr
-		case res.Error != "":
-			return nil, fmt.Errorf("elevated helper: %s", res.Error)
+		got, err := elevate.Collect(files, elevate.Launch(ctx, exe, files, isTerminal(os.Stdin)))
+		if err != nil {
+			return nil, err
 		}
-		outs := make([]cleaner.Outcome, len(res.Outcomes))
-		for i, o := range res.Outcomes {
+		outs := make([]cleaner.Outcome, len(got))
+		for i, o := range got {
 			outs[i] = cleaner.Outcome(o)
 		}
 		return outs, nil

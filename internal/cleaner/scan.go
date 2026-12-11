@@ -360,3 +360,26 @@ func (e *Engine) preselect(r *Result) bool {
 	}
 	return true
 }
+
+// ApplySelection adjusts the preselection for explicit user choices:
+// only (exact IDs, any risk), noElevate (drop admin items), and admin items
+// stay unselected by default unless already elevated or named in only.
+func ApplySelection(results []*Result, only []string, noElevate, elevated bool) {
+	in := map[string]bool{}
+	for _, id := range only {
+		in[id] = true
+	}
+	for _, r := range results {
+		if len(only) > 0 {
+			r.Selected = !r.Hint && in[r.ID]
+		}
+		if r.Root && (noElevate || (!elevated && len(only) == 0)) {
+			r.Selected = false
+		}
+	}
+}
+
+// Selectable reports whether the user may tick r.
+func Selectable(r *Result, noElevate bool) bool {
+	return !r.Hint && r.Err == "" && !(r.Root && noElevate)
+}

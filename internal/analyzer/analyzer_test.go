@@ -146,3 +146,22 @@ func TestDiskUsage(t *testing.T) {
 		t.Fatalf("%d %d %v", total, free, err)
 	}
 }
+
+func TestAdoptUnfolds(t *testing.T) {
+	root := setup(t)
+	res, _ := Scan(context.Background(), root, Options{})
+	nm := child(child(res.Root, "proj"), "node_modules")
+	mk(t, root, "proj/node_modules/y/more.js", 10_000) // grew since the scan
+	fresh, _ := Scan(context.Background(), nm.Path(), Options{Fold: []string{}})
+	before := res.Root.Apparent
+	nm.Adopt(fresh.Root)
+	if nm.Folded || len(nm.Children) != 2 || child(nm, "x").Parent() != nm {
+		t.Fatalf("not unfolded: %+v", nm)
+	}
+	if res.Root.Apparent != before+10_000 || child(res.Root, "proj").Apparent != 60_000 {
+		t.Fatalf("ancestor totals not updated: %d", res.Root.Apparent)
+	}
+	if got := child(nm, "x").Path(); got != filepath.Join(root, "proj", "node_modules", "x") {
+		t.Fatalf("path after adopt: %s", got)
+	}
+}

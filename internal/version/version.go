@@ -8,8 +8,10 @@ package version
 
 import (
 	"fmt"
+	"regexp"
 	"runtime"
 	"runtime/debug"
+	"strings"
 )
 
 // Set with -ldflags "-X github.com/fazledyn/lester/internal/version.Version=..."
@@ -33,8 +35,8 @@ func Get() Info {
 	i := Info{Version: Version, Commit: Commit, Date: Date, GoVersion: runtime.Version(),
 		Platform: runtime.GOOS + "/" + runtime.GOARCH}
 	if bi, ok := debug.ReadBuildInfo(); ok {
-		if i.Version == "0.1.0-dev" && bi.Main.Version != "" && bi.Main.Version != "(devel)" {
-			i.Version = bi.Main.Version // go install module@vX.Y.Z
+		if v := bi.Main.Version; i.Version == "0.1.0-dev" && isRelease(v) {
+			i.Version = strings.TrimPrefix(v, "v") // go install module@vX.Y.Z
 		}
 		for _, s := range bi.Settings {
 			switch s.Key {
@@ -68,6 +70,14 @@ func Long() string {
 		i.Version, orNA(i.Commit), orNA(i.Date), i.GoVersion, i.Platform)
 	return s
 }
+
+// isRelease accepts tagged versions like v1.2.3, but not "(devel)" or the
+// pseudo-versions Go stamps on untagged builds (v0.0.0-20261211...-abcdef+dirty).
+func isRelease(v string) bool {
+	return strings.HasPrefix(v, "v") && !strings.Contains(v, "+") && !pseudo.MatchString(v)
+}
+
+var pseudo = regexp.MustCompile(`\d{14}-[0-9a-f]{12}$`)
 
 func orNA(s string) string {
 	if s == "" {

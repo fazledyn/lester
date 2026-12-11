@@ -11,6 +11,7 @@ import (
 
 	"github.com/fazledyn/lester/internal/analyzer"
 	"github.com/fazledyn/lester/internal/platform"
+	"github.com/fazledyn/lester/internal/tui"
 	"github.com/fazledyn/lester/internal/units"
 	"github.com/spf13/cobra"
 )
@@ -77,6 +78,17 @@ func runAnalyze(cmd *cobra.Command, g *globals, f *analyzeFlags, info *platform.
 		return exitWith(ExitUsage, "%v", err)
 	} else if !fi.IsDir() {
 		return exitWith(ExitUsage, "%s is not a folder", abs)
+	}
+	if interactive(g) {
+		s, err := openSession("analyze")
+		if err != nil {
+			return err
+		}
+		d := tuiDeps(s, g)
+		if f.files > 0 {
+			d.TopFiles = max(d.TopFiles, f.files)
+		}
+		return tui.RunAnalyze(d, abs)
 	}
 	out, errOut := cmd.OutOrStdout(), cmd.ErrOrStderr()
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)

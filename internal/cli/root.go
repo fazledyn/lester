@@ -7,6 +7,7 @@ import (
 	"os"
 
 	"github.com/fazledyn/lester/internal/platform"
+	"github.com/fazledyn/lester/internal/tui"
 	"github.com/fazledyn/lester/internal/version"
 	"github.com/spf13/cobra"
 )
@@ -28,6 +29,7 @@ type globals struct {
 	NoColor   bool
 	Debug     bool
 	AllowRoot bool
+	Plain     bool
 }
 
 // exitError carries a specific exit code out of a command.
@@ -76,8 +78,14 @@ func newRoot(g *globals) *cobra.Command {
 			return nil
 		},
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			// The TUI main menu arrives in milestone M4; until then show help.
-			return cmd.Help()
+			if !interactive(g) {
+				return cmd.Help()
+			}
+			s, err := openSession("menu")
+			if err != nil {
+				return err
+			}
+			return tui.Run(tuiDeps(s, g))
 		},
 	}
 	root.SetVersionTemplate(version.Short() + "\n")
@@ -90,6 +98,7 @@ func newRoot(g *globals) *cobra.Command {
 	pf.BoolVar(&g.NoColor, "no-color", false, "disable colours (NO_COLOR is honoured too)")
 	pf.BoolVar(&g.Debug, "debug", false, "verbose logging")
 	pf.BoolVar(&g.AllowRoot, "allow-root", false, "allow running as root/Administrator")
+	pf.BoolVar(&g.Plain, "plain", false, "plain text output instead of the interactive screens")
 
 	titles := map[string]string{"main": "Commands:", "info": "Info & settings:"}
 	add := func(group string, cs ...*cobra.Command) {

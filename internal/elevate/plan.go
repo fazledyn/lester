@@ -172,3 +172,18 @@ func WriteResult(path string, r Result) error {
 	}
 	return fh.Close()
 }
+
+// Collect reads the helper's outcomes after it ran. launchErr is the error
+// from starting it (sudo/UAC); it only matters if no result was written.
+func Collect(f Files, launchErr error) ([]Outcome, error) {
+	res, readErr := ReadResult(f.Result)
+	switch {
+	case launchErr != nil && readErr != nil:
+		return nil, launchErr
+	case readErr != nil:
+		return nil, readErr
+	case res.Error != "":
+		return nil, fmt.Errorf("elevated helper: %s", res.Error)
+	}
+	return res.Outcomes, nil
+}

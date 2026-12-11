@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"os/exec"
 	"strings"
 	"syscall"
 	"unsafe"
@@ -39,6 +40,10 @@ const (
 	seeMaskFlagNoUI       = 0x00000400
 	swHide                = 0
 )
+
+// TerminalCmd is nil on Windows: the UAC prompt is a separate window, so
+// callers use Launch without suspending the terminal UI.
+func TerminalCmd(string, Files, int) *exec.Cmd { return nil }
 
 // ErrDeclined is returned when the user says no at the UAC prompt.
 var ErrDeclined = errors.New("administrator access was declined")

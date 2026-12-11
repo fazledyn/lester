@@ -13,9 +13,18 @@ import (
 	"syscall"
 )
 
-// Launch runs `sudo <lester> __exec-plan ...` attached to the terminal so
-// sudo can ask for a password. interactive=false uses `sudo -n`, which fails
-// instead of prompting.
+// TerminalCmd returns the sudo command that starts the elevated copy. It
+// must run attached to the terminal so sudo can ask for a password (the
+// TUI suspends itself around it).
+func TerminalCmd(exe string, f Files, count int) *exec.Cmd {
+	prompt := fmt.Sprintf("Lester needs administrator rights for %d item(s). Password for %%u: ", count)
+	cmd := exec.Command("sudo", "-p", prompt, "--", exe, HiddenCommand, "--plan", f.Plan, "--result", f.Result)
+	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
+	return cmd
+}
+
+// Launch runs the elevated copy through sudo. interactive=false uses
+// `sudo -n`, which fails instead of prompting.
 func Launch(ctx context.Context, exe string, f Files, interactive bool) error {
 	if _, err := exec.LookPath("sudo"); err != nil {
 		return errors.New("sudo is not installed; re-run as root with --allow-root")
