@@ -1,5 +1,7 @@
 # Lester documentation
 
-Implementation documentation for Lester: architecture, the safety engine, the cleanup catalog, elevation and the analyzer.
+- [development.md](development.md): layout, toolchain, safety rules, TUI architecture, known limitations. **Start here.**
+- [versioning.md](versioning.md): version numbers, tags and where the version is stored.
+- [release.md](release.md): how releases are built, named and published.
 
-Pages will be added here. Until then, [`PLAN.md`](../PLAN.md) describes the design.
+[`PLAN.md`](../PLAN.md) holds the original design.
