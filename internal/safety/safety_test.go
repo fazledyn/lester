@@ -192,6 +192,9 @@ func FuzzValidate(f *testing.F) {
 }
 
 func TestRefusesParentsOfProtected(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("uses Unix-style paths")
+	}
 	home := "/home/u"
 	goos := "linux"
 	if runtime.GOOS == "darwin" {

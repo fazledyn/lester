@@ -68,7 +68,7 @@ func TestExpandPercent(t *testing.T) {
 		t.Errorf("windows: %q", got)
 	}
 	l := Fake("linux", "/home/u", map[string]string{"PATH": "/bin"})
-	if got, ok := l.Expand("/data/50%PATH%off"); !ok || got != "/data/50%PATH%off" {
+	if got, ok := l.Expand("/data/50%PATH%off"); !ok || got != filepath.FromSlash("/data/50%PATH%off") {
 		t.Errorf("%%VAR%% must stay literal outside Windows: %q", got)
 	}
 }

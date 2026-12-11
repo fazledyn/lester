@@ -63,8 +63,13 @@ func TestDirSize(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// a + b + the symlink itself; the hardlink is counted once; outside/big never.
-	if s.Apparent < 4000 || s.Apparent > 4000+256 || s.Dirs != 2 {
+	// a + b + the symlink itself; the hardlink is counted once (per link on
+	// Windows, which has no cheap file IDs); outside/big never.
+	want := int64(4000)
+	if runtime.GOOS == "windows" {
+		want = 5000
+	}
+	if s.Apparent < want || s.Apparent > want+256 || s.Dirs != 2 {
 		t.Fatalf("size %+v", s)
 	}
 	if s, _ := DirSize(context.Background(), tr.p("missing"), SizeOpts{}); s.Files != 0 {
