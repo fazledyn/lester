@@ -81,6 +81,97 @@ func dockerImagesSize(ctx Ctx, e *Env) (int64, error) {
 	return df["Images"], nil
 }
 
+// dockerBuildCacheSize is what `docker builder prune -a` frees: all build
+// cache not in use by a running build.
+func dockerBuildCacheSize(ctx Ctx, e *Env) (int64, error) {
+	df, err := dockerDF(ctx, e)
+	if err != nil {
+		return 0, err
+	}
+	return df["Build Cache"], nil
+}
+
+// dockerStoppedSize is Docker's estimate for removing stopped containers:
+// their writable layers (logs are not included).
+func dockerStoppedSize(ctx Ctx, e *Env) (int64, error) {
+	df, err := dockerDF(ctx, e)
+	if err != nil {
+		return 0, err
+	}
+	n := df["Containers"]
+	if n == 0 {
+		// Stopped containers that wrote nothing still take a little space
+		// (their logs); report them as unknown rather than hiding them.
+		if items, err := dockerStoppedList(ctx, e); err == nil && len(items) > 0 {
+			return -1, nil
+		}
+	}
+	return n, nil
+}
+
+// dockerStoppedList lists containers that are not running: exited, created
+// (never started) and dead.
+func dockerStoppedList(ctx Ctx, e *Env) ([]Item, error) {
+	out, err := e.Exec(ctx, "docker", "ps", "-a", "--no-trunc",
+		"--filter", "status=exited", "--filter", "status=created", "--filter", "status=dead",
+		"--format", "{{.ID}}\t{{.Names}}\t{{.Image}}\t{{.Status}}")
+	if err != nil {
+		return nil, errors.New("Docker is not running")
+	}
+	var items []Item
+	for _, line := range strings.Split(out, "\n") {
+		f := strings.Split(strings.TrimSpace(line), "\t")
+		if len(f) != 4 || !isContainerID(f[0]) {
+			continue
+		}
+		items = append(items, Item{ID: f[0], Label: fmt.Sprintf("%s  (%s)  %s", f[1], f[2], f[3])})
+	}
+	return items, nil
+}
+
+// isContainerID accepts Docker's hex IDs only, so nothing read from the
+// docker output can turn into a command-line option.
+func isContainerID(s string) bool {
+	if len(s) < 12 || len(s) > 64 {
+		return false
+	}
+	for _, c := range s {
+		if !(c >= '0' && c <= '9' || c >= 'a' && c <= 'f') {
+			return false
+		}
+	}
+	return true
+}
+
+// dockerRemoveStopped removes exactly the containers the user confirmed.
+// docker rm without -f refuses a container that has been started since,
+// so a running container is never removed.
+func dockerRemoveStopped(ctx Ctx, e *Env) (int64, error) {
+	if e.DryRun {
+		return dockerStoppedSize(ctx, e)
+	}
+	var ids []string
+	for _, it := range e.Items {
+		if isContainerID(it.ID) {
+			ids = append(ids, it.ID)
+		}
+	}
+	if len(ids) == 0 {
+		return 0, nil
+	}
+	before, _ := dockerDF(ctx, e)
+	_, rmErr := e.Exec(ctx, append([]string{"docker", "rm", "--"}, ids...)...)
+	after, err := dockerDF(ctx, e)
+	var freed int64
+	if err == nil && before != nil && before["Containers"] > after["Containers"] {
+		freed = before["Containers"] - after["Containers"]
+	}
+	if rmErr != nil {
+		return freed, fmt.Errorf("some containers were not removed (started again, or already gone): %v", rmErr)
+	}
+	return freed, nil
+}
+
 // dockerPrune runs prune commands and sums the space they report. In a
 // dry run it returns the estimate instead.
 func dockerPrune(ctx Ctx, e *Env, estimate func(Ctx, *Env) (int64, error), cmds ...[]string) (int64, error) {

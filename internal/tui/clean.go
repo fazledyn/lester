@@ -20,6 +20,7 @@ const (
 	phScan cleanPhase = iota
 	phSelect
 	phReview
+	phExtreme // second confirmation, listing what Extreme items remove
 	phRun
 	phDone
 )
@@ -79,6 +80,7 @@ func newClean(d *Deps) *clean {
 	ctx, cancel := context.WithCancel(context.Background())
 	eng := d.NewEngine()
 	eng.Aggressive = d.Aggressive
+	eng.Extreme = d.Extreme
 	eng.Elevate = nil // the TUI runs the elevated helper itself, around the terminal
 	return &clean{d: d, g: pickGlyphs(d.ASCII), eng: eng, ctx: ctx, cancel: cancel,
 		collapsed: map[catalog.Category]bool{}, outcomes: map[string]cleaner.Outcome{}}
@@ -113,6 +115,11 @@ func (m *clean) Keys() [][2]string {
 			return [][2]string{{"y/enter", "dry run"}, {"↑/↓", "scroll"}, {"b/esc", "back"}}
 		}
 		return [][2]string{{"y", "delete now"}, {"↑/↓", "scroll"}, {"b/esc", "back"}}
+	case phExtreme:
+		if m.d.DryRun {
+			return [][2]string{{"y/enter", "dry run"}, {"↑/↓", "scroll"}, {"b/esc", "back"}}
+		}
+		return [][2]string{{"y", "remove all of this"}, {"↑/↓", "scroll"}, {"b/esc", "back"}}
 	case phRun:
 		return [][2]string{{"", "cleaning… please wait"}}
 	}
@@ -194,14 +201,31 @@ func (m *clean) key(k string) (screen, tea.Cmd) {
 		}
 		switch k {
 		case "y", "Y":
-			return m, m.startRun()
+			return m, m.confirmed()
 		case "enter":
 			if m.d.DryRun { // nothing is deleted: enter is fine
-				return m, m.startRun()
+				return m, m.confirmed()
 			}
 			m.note = "Press y to delete permanently, or b to go back."
 		case "b", "esc", "n", "q", "left", "h":
 			m.phase = phSelect
+		}
+	case phExtreme:
+		if m.pg.key(k) {
+			return m, nil
+		}
+		switch k {
+		case "y", "Y":
+			m.eng.ExtremeConfirmed = true
+			return m, m.startRun()
+		case "enter":
+			if m.d.DryRun {
+				return m, m.startRun()
+			}
+			m.note = "Press y to remove everything listed, or b to go back."
+		case "b", "esc", "n", "q", "left", "h":
+			m.phase, m.note, m.pg = phReview, "", pager{}
+			m.settle()
 		}
 	case phDone:
 		if m.pg.key(k) {
@@ -357,6 +381,17 @@ func totals(rs []*cleaner.Result) (bytes int64, admin int) {
 
 // startRun cleans the non-admin items in the background; admin items
 // follow in the elevated helper (see startElevation).
+// confirmed moves on from Review: to the Extreme confirmation when such
+// items are selected, otherwise straight to cleaning.
+func (m *clean) confirmed() tea.Cmd {
+	if len(cleaner.Extreme(m.order)) > 0 {
+		m.phase, m.note, m.pg = phExtreme, "", pager{}
+		m.settle()
+		return nil
+	}
+	return m.startRun()
+}
+
 func (m *clean) startRun() tea.Cmd {
 	var user []*cleaner.Result
 	m.admin = nil
@@ -447,6 +482,8 @@ func (m *clean) View(w, h int) string {
 		return m.viewSelect(w, h)
 	case phReview:
 		return m.viewReview(w, h)
+	case phExtreme:
+		return m.viewExtreme(w, h)
 	case phRun:
 		return m.viewRun(w)
 	}
@@ -569,6 +606,9 @@ func (m *clean) tags(r *cleaner.Result) string {
 	if r.Risk == catalog.Advanced && !r.Hint {
 		t = append(t, sErr.Render("advanced"))
 	}
+	if r.Risk == catalog.Extreme && !r.Hint {
+		t = append(t, sErr.Render("extreme"))
+	}
 	if r.Root {
 		t = append(t, sMark.Render(m.g.Lock))
 	}
@@ -661,6 +701,34 @@ func (m *clean) viewReview(w, h int) string {
 	return b.String()
 }
 
+func (m *clean) viewExtreme(w, h int) string {
+	var b strings.Builder
+	b.WriteString(" " + sErr.Render("Extreme cleanup") + sDim.Render("  confirm separately") + "\n")
+	if m.d.DryRun {
+		b.WriteString(" " + sWarn.Render("Dry run: nothing will be removed.") + "\n")
+	} else {
+		b.WriteString(" " + sErr.Render("Everything below is removed for good. It is not a cache: it cannot be brought back.") + "\n")
+	}
+	if m.note != "" {
+		b.WriteString(" " + sWarn.Render(m.note) + "\n")
+	} else {
+		b.WriteString("\n")
+	}
+	var lines []string
+	for _, r := range cleaner.Extreme(m.order) {
+		lines = append(lines, cut(fmt.Sprintf(" %s  %s", sBold.Render(r.Name), size(r.Bytes)), w))
+		for _, l := range wrapText(r.Target.Help, w-4) {
+			lines = append(lines, sDim.Render("   "+l))
+		}
+		for _, it := range r.Items {
+			lines = append(lines, cut("   - "+it.Label, w))
+		}
+		lines = append(lines, "")
+	}
+	b.WriteString(m.pg.render(lines, h-4))
+	return b.String()
+}
+
 func (m *clean) viewRun(w int) string {
 	return fmt.Sprintf("\n  %s Cleaning %d/%d  %s\n\n  %s so far",
 		m.spin(), min(m.ran+1, len(m.order)), len(m.order), sDim.Render(cut(m.runName, w-30)), size(m.freed))
@@ -719,4 +787,25 @@ func (m *clean) viewDone(w, h int) string {
 	}
 	b.WriteString(m.pg.render(lines, h-4))
 	return b.String()
+}
+
+// wrapText breaks s into lines of at most width columns, at spaces.
+func wrapText(s string, width int) []string {
+	width = max(width, 20)
+	var lines []string
+	line := ""
+	for _, word := range strings.Fields(s) {
+		if line != "" && len([]rune(line))+1+len([]rune(word)) > width {
+			lines = append(lines, line)
+			line = ""
+		}
+		if line != "" {
+			line += " "
+		}
+		line += word
+	}
+	if line != "" {
+		lines = append(lines, line)
+	}
+	return lines
 }

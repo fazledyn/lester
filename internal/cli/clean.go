@@ -24,6 +24,7 @@ type cleanFlags struct {
 	categories []string
 	allSafe    bool
 	aggressive bool
+	extreme    bool
 	noElevate  bool
 }
 
@@ -36,13 +37,17 @@ func newCleanCmd(g *globals) *cobra.Command {
 selected items after you confirm.
 
 Items are rated safe (selected by default), moderate (costs a re-download or
-rebuild; selected with --aggressive) or advanced (system-level; only with --only).
+rebuild; selected with --aggressive), advanced (system-level; only with --only)
+or extreme (Docker's whole build cache, stopped containers and their logs;
+selected with --extreme). Extreme items are always confirmed a second time,
+listing what goes; with --yes they are cleaned only if --extreme is given too.
 Items marked "admin" need administrator rights and are never selected by default.
 Deletion is permanent: use --dry-run first if in doubt.`,
 		Example: `  lester clean --dry-run                   preview, delete nothing
   lester clean                             scan, review, confirm, clean
   lester clean --all-safe --yes            clean every safe item without asking
   lester clean --aggressive                also select moderate items
+  lester clean --extreme                   also select extreme items (Docker), confirmed separately
   lester clean --only dev.npm,dev.pip      clean just these (see 'lester targets')
   lester clean --category browsers --json  machine-readable output`,
 		Args: cobra.NoArgs,
@@ -53,6 +58,7 @@ Deletion is permanent: use --dry-run first if in doubt.`,
 	fl.StringSliceVar(&f.categories, "category", nil, "limit to categories: "+categoryList())
 	fl.BoolVar(&f.allSafe, "all-safe", false, "select every safe item (the default selection), for scripts")
 	fl.BoolVar(&f.aggressive, "aggressive", false, "also select moderate items (Gradle, Maven, Cargo, Go modules, ...)")
+	fl.BoolVar(&f.extreme, "extreme", false, "also select extreme items: all Docker build cache, stopped containers and their logs")
 	fl.BoolVar(&f.noElevate, "no-elevate", false, "never include items that need administrator rights")
 	return cmd
 }
@@ -78,6 +84,7 @@ func runClean(cmd *cobra.Command, g *globals, f *cleanFlags) error {
 	if interactive(g) {
 		d := tuiDeps(s, g)
 		d.Aggressive = f.aggressive || d.Aggressive
+		d.Extreme = f.extreme
 		d.Only, d.NoElevate = f.only, f.noElevate
 		d.Targets = s.targets()
 		if len(f.only) > 0 {
@@ -93,6 +100,7 @@ func runClean(cmd *cobra.Command, g *globals, f *cleanFlags) error {
 
 	eng := cleaner.New(s.info, s.guard, s.log)
 	eng.Aggressive = f.aggressive || s.cfg.PreselectModerate()
+	eng.Extreme = f.extreme
 
 	targets := s.targets()
 	if !f.noElevate {
@@ -142,6 +150,12 @@ func runClean(cmd *cobra.Command, g *globals, f *cleanFlags) error {
 			fmt.Fprintln(out, "\nCancelled. Nothing was deleted.")
 			return exitWith(ExitAborted, "cancelled")
 		}
+	}
+	if ext := cleaner.Extreme(results); len(ext) > 0 && !g.DryRun {
+		if err := confirmExtreme(ctx, out, os.Stdin, ext, g.Yes, f.extreme); err != nil {
+			return err
+		}
+		eng.ExtremeConfirmed = true
 	}
 
 	outcomes := eng.Clean(ctx, results, g.DryRun, func(ev cleaner.Event) {
@@ -277,8 +291,57 @@ func printResults(w io.Writer, results []*cleaner.Result) {
 			size = "-"
 			tags = append(tags, "error: "+r.Err)
 		}
-		fmt.Fprintf(w, "  %s %-28s %-40s %10s  %s\n", mark, r.ID, trunc(r.Name, 40), size, strings.Join(tags, ", "))
+		fmt.Fprintf(w, "  %s %-30s %-40s %10s  %s\n", mark, r.ID, trunc(r.Name, 40), size, strings.Join(tags, ", "))
+		printItems(w, r.Items, 5, "        ")
 	}
+}
+
+// confirmExtreme is the separate confirmation for Extreme items: with
+// --yes they need --extreme as well; otherwise the user sees every item
+// and must answer y.
+func confirmExtreme(ctx context.Context, out io.Writer, in io.Reader, ext []*cleaner.Result, yes, extremeFlag bool) error {
+	if yes {
+		if !extremeFlag {
+			return exitWith(ExitAborted, "extreme items are selected (%s): add --extreme to clean them with --yes, or run without --yes to confirm them", strings.Join(resultIDs(ext), ", "))
+		}
+		return nil
+	}
+	printExtreme(out, ext)
+	if !confirm(ctx, out, in, "Remove everything listed above? This cannot be undone. [y/N] ") {
+		fmt.Fprintln(out, "\nCancelled. Nothing was deleted.")
+		return exitWith(ExitAborted, "cancelled")
+	}
+	return nil
+}
+
+// printExtreme lists everything the selected Extreme items remove, for the
+// second confirmation.
+func printExtreme(w io.Writer, ext []*cleaner.Result) {
+	fmt.Fprintln(w, "\nExtreme cleanup: these are removed for good, not just caches.")
+	for _, r := range ext {
+		fmt.Fprintf(w, "\n  %s  %s\n  %s\n", r.Name, bytesOrUnknown(r.Bytes), r.Target.Help)
+		printItems(w, r.Items, 0, "    - ")
+	}
+	fmt.Fprintln(w)
+}
+
+// printItems prints a result's items, at most limit of them (0: all).
+func printItems(w io.Writer, items []catalog.Item, limit int, indent string) {
+	for i, it := range items {
+		if limit > 0 && i == limit {
+			fmt.Fprintf(w, "%s... and %d more\n", indent, len(items)-limit)
+			return
+		}
+		fmt.Fprintf(w, "%s%s\n", indent, it.Label)
+	}
+}
+
+func resultIDs(rs []*cleaner.Result) []string {
+	ids := make([]string, len(rs))
+	for i, r := range rs {
+		ids[i] = r.ID
+	}
+	return ids
 }
 
 func printOutcomes(w io.Writer, rep cleanReport) {
@@ -289,7 +352,7 @@ func printOutcomes(w io.Writer, rep cleanReport) {
 	}
 	fmt.Fprintln(w)
 	for _, o := range rep.Outcomes {
-		fmt.Fprintf(w, "  %-8s %-28s %10s\n", o.Status, o.ID, bytesOrUnknown(o.Freed))
+		fmt.Fprintf(w, "  %-8s %-30s %10s\n", o.Status, o.ID, bytesOrUnknown(o.Freed))
 		for i, e := range o.Errors {
 			if i == 3 {
 				fmt.Fprintf(w, "           ... and %d more (see the log)\n", len(o.Errors)-3)

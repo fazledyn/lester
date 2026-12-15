@@ -31,6 +31,7 @@ type Deps struct {
 
 	DryRun     bool
 	Aggressive bool
+	Extreme    bool // preselect Extreme items (--extreme)
 	ASCII      bool
 	FoldDirs   []string
 	TopFiles   int

@@ -47,7 +47,7 @@ func newTargetsCmd(g *globals) *cobra.Command {
 			if g.JSON {
 				return writeJSON(out, rows)
 			}
-			fmt.Fprintf(out, "%-28s %-11s %-9s %-6s %-8s %s\n", "ID", "CATEGORY", "RISK", "ADMIN", "METHOD", "NAME")
+			fmt.Fprintf(out, "%-30s %-11s %-9s %-6s %-8s %s\n", "ID", "CATEGORY", "RISK", "ADMIN", "METHOD", "NAME")
 			for _, r := range rows {
 				admin := ""
 				if r.Admin {
@@ -57,7 +57,7 @@ func newTargetsCmd(g *globals) *cobra.Command {
 				if r.InfoOnly {
 					risk = "info"
 				}
-				fmt.Fprintf(out, "%-28s %-11s %-9s %-6s %-8s %s\n", r.ID, r.Category, risk, admin, r.Method, r.Name)
+				fmt.Fprintf(out, "%-30s %-11s %-9s %-6s %-8s %s\n", r.ID, r.Category, risk, admin, r.Method, r.Name)
 			}
 			return nil
 		},

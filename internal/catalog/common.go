@@ -164,8 +164,9 @@ func commonTargets() []*Target {
 		},
 		{
 			ID: "containers.docker", Category: Containers, Name: "Docker build cache and dangling images", Risk: Safe,
-			Help:     "docker builder prune + docker image prune. Never touches volumes or running containers. Size is Docker's own estimate.",
+			Help:     "docker builder prune + docker image prune. Never touches volumes or running containers. Size is Docker's own estimate; unused build cache that is still referenced stays.",
 			Requires: []string{"docker"},
+			UpTo:     true,
 			Size:     dockerDanglingSize,
 			Run: func(ctx Ctx, e *Env) (int64, error) {
 				return dockerPrune(ctx, e, dockerDanglingSize, []string{"builder", "prune", "-f"}, []string{"image", "prune", "-f"})
@@ -179,6 +180,23 @@ func commonTargets() []*Target {
 			Run: func(ctx Ctx, e *Env) (int64, error) {
 				return dockerPrune(ctx, e, dockerImagesSize, []string{"image", "prune", "-a", "-f"})
 			},
+		},
+		{
+			ID: "containers.docker-build-cache", Category: Containers, Name: "Docker build cache (all)", Risk: Extreme,
+			Help:     "docker builder prune -a: removes the whole build cache, not just dangling layers. The next builds start from scratch.",
+			Requires: []string{"docker"},
+			Size:     dockerBuildCacheSize,
+			Run: func(ctx Ctx, e *Env) (int64, error) {
+				return dockerPrune(ctx, e, dockerBuildCacheSize, []string{"builder", "prune", "-a", "-f"})
+			},
+		},
+		{
+			ID: "containers.docker-stopped", Category: Containers, Name: "Docker stopped containers and their logs", Risk: Extreme,
+			Help:     "Removes the stopped containers listed (docker rm), with their logs and files written inside them. Running containers and all volumes are kept. Size is Docker's estimate and leaves out logs.",
+			Requires: []string{"docker"},
+			Size:     dockerStoppedSize,
+			List:     dockerStoppedList,
+			Run:      dockerRemoveStopped,
 		},
 		{
 			ID: "containers.podman", Category: Containers, Name: "Podman dangling images and build cache", Risk: Safe,

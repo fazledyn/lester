@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -379,4 +380,61 @@ func TestCtrlCWaitsForRunningClean(t *testing.T) {
 	if _, ok := cmd().(tea.QuitMsg); !ok {
 		t.Fatal("expected quit")
 	}
+}
+
+func TestExtremeConfirmation(t *testing.T) {
+	d := testDeps(t, t.TempDir())
+	d.DryRun = false
+	m := newClean(d)
+	m.started = true
+	var cmds []string
+	var mu sync.Mutex
+	m.eng.Exec = func(_ context.Context, argv ...string) (string, error) { // never the real docker
+		mu.Lock()
+		defer mu.Unlock()
+		cmds = append(cmds, strings.Join(argv, " "))
+		return "", nil
+	}
+	m.eng.ExecUser = m.eng.Exec
+	tg := catalog.ByID("containers.docker-stopped")
+	r := &cleaner.Result{Target: tg, ID: tg.ID, Name: tg.Name, Category: string(tg.Category), Risk: tg.Risk, Bytes: 3 << 20, Selected: true,
+		Items: []catalog.Item{{ID: "abc", Label: "web  (nginx:latest)  Exited (0) 3 days ago"}}}
+	m.Update(scanDoneMsg{[]*cleaner.Result{r}})
+	if !strings.Contains(plain(m.View(100, 25)), "extreme") {
+		t.Fatal("select view should tag extreme items")
+	}
+	m.Update(key("enter"))
+	m.keysAfter = time.Time{}
+	m.Update(key("y"))
+	if m.phase != phExtreme {
+		t.Fatalf("y on review should open the extreme confirmation, phase=%d", m.phase)
+	}
+	out := plain(m.View(100, 25))
+	for _, want := range []string{"Extreme cleanup", "stopped containers", "web  (nginx:latest)", "cannot be brought back"} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("extreme view missing %q:\n%s", want, out)
+		}
+	}
+	// The y that confirmed Review must not also confirm this page.
+	m.Update(key("y"))
+	if m.phase != phExtreme {
+		t.Fatal("keys right after the page opens must be ignored")
+	}
+	m.keysAfter = time.Time{}
+	m.Update(key("enter"))
+	if m.phase != phExtreme || !strings.Contains(plain(m.View(100, 25)), "Press y") {
+		t.Fatal("enter must not confirm a real extreme cleanup")
+	}
+	m.Update(key("b"))
+	if m.phase != phReview || m.eng.ExtremeConfirmed {
+		t.Fatal("b should go back to review without confirming")
+	}
+	m.keysAfter = time.Time{}
+	m.Update(key("y"))
+	m.keysAfter = time.Time{}
+	m.Update(key("y"))
+	if m.phase != phRun || !m.eng.ExtremeConfirmed {
+		t.Fatalf("y should confirm and start, phase=%d", m.phase)
+	}
+	m.cancel()
 }

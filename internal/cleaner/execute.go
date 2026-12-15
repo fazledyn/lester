@@ -24,6 +24,22 @@ type Outcome struct {
 // CommandTimeout bounds each native cleanup command.
 var CommandTimeout = 15 * time.Minute
 
+// ErrNotConfirmed marks Extreme targets cleaned without their separate
+// confirmation.
+var ErrNotConfirmed = errors.New("extreme item not confirmed")
+
+// Extreme returns the selected results that need the separate Extreme
+// confirmation.
+func Extreme(results []*Result) []*Result {
+	var out []*Result
+	for _, r := range results {
+		if r.Selected && r.Risk == catalog.Extreme && !r.Hint {
+			out = append(out, r)
+		}
+	}
+	return out
+}
+
 // ErrNeedsAdmin marks targets skipped for lack of elevation.
 var ErrNeedsAdmin = errors.New("needs administrator rights")
 
@@ -103,6 +119,10 @@ func (e *Engine) cleanOne(ctx context.Context, r *Result, dry bool) Outcome {
 	case t.Hint:
 		o.Status, o.Errors = string(oplog.Skipped), []string{"information only"}
 		return o
+	case t.Risk == catalog.Extreme && !dry && !e.ExtremeConfirmed:
+		o.Status, o.Errors = string(oplog.Skipped), []string{ErrNotConfirmed.Error()}
+		e.Log.Record(oplog.Skipped, "target:"+t.ID, -1, ErrNotConfirmed.Error())
+		return o
 	case t.Root && !e.Info.IsElevated && dry:
 		e.Log.Record(oplog.DryRun, "target:"+t.ID, r.Bytes, "needs admin")
 		o.Status, o.Freed = string(oplog.DryRun), r.Bytes
@@ -118,7 +138,7 @@ func (e *Engine) cleanOne(ctx context.Context, r *Result, dry bool) Outcome {
 	}
 
 	if t.Run != nil {
-		freed, err := t.Run(ctx, e.env(t, dry, r.Candidates))
+		freed, err := t.Run(ctx, e.env(t, dry, r.Candidates, r.Items))
 		e.Log.Record(statusFor(dry, err), "target:"+t.ID, freed, errString(err))
 		return finish(freed, errList(err), err != nil)
 	}

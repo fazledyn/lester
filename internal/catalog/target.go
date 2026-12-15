@@ -65,10 +65,21 @@ const (
 	Safe     Risk = iota // preselected
 	Moderate             // re-download/rebuild cost; preselected with --aggressive
 	Advanced             // system-level or slow; never preselected
+	// Extreme removes things that cannot be recreated from a cache (stopped
+	// containers and their logs, all build cache). Never preselected except
+	// with --extreme, and always confirmed separately, listing every item.
+	Extreme
 )
 
 func (r Risk) String() string {
-	return [...]string{"safe", "moderate", "advanced"}[r]
+	return [...]string{"safe", "moderate", "advanced", "extreme"}[r]
+}
+
+// Item is one thing a target will remove, listed for confirmation (a
+// container, for example). ID is what the target's Run acts on.
+type Item struct {
+	ID    string `json:"id"`
+	Label string `json:"label"`
 }
 
 // MarshalText makes Risk print as a word in JSON.
@@ -90,6 +101,9 @@ type Env struct {
 	// Remove deletes the target's resolved paths through fsutil.SafeRemove
 	// and returns bytes freed (used by Run funcs that wrap a deletion).
 	Remove func(ctx context.Context) (int64, error)
+	// Items are the entries the user confirmed (from Target.List at scan
+	// time). A Run that has a List acts on these and nothing else.
+	Items []Item
 }
 
 // Target is one thing Lester can clean.
@@ -124,6 +138,9 @@ type Target struct {
 
 	Size func(ctx context.Context, e *Env) (int64, error) // custom sizing
 	Run  func(ctx context.Context, e *Env) (int64, error) // custom cleaning; returns bytes freed
+	// List names the individual entries cleaning removes, so they can be
+	// shown before confirming. Run then removes exactly those (Env.Items).
+	List func(ctx context.Context, e *Env) ([]Item, error)
 
 	Requires  []string // binaries that must exist for the target to apply
 	Processes []string // owners; if running, the target is not preselected

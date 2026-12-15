@@ -296,3 +296,49 @@ func TestWhitelistedOnlyIsSkipped(t *testing.T) {
 		t.Fatalf("%+v", outs)
 	}
 }
+
+func TestExtremeNeedsConfirmation(t *testing.T) {
+	f := newFixture(t)
+	var got []catalog.Item
+	runs := 0
+	tg := &catalog.Target{
+		ID: "test.extreme", Category: catalog.Containers, Name: "Extreme thing", Risk: catalog.Extreme,
+		Size: func(context.Context, *catalog.Env) (int64, error) { return 1000, nil },
+		List: func(context.Context, *catalog.Env) ([]catalog.Item, error) {
+			return []catalog.Item{{ID: "c1", Label: "one"}}, nil
+		},
+		Run: func(_ context.Context, e *catalog.Env) (int64, error) {
+			runs++
+			got = e.Items
+			return 1000, nil
+		},
+	}
+	rs := f.eng.Scan(context.Background(), []*catalog.Target{tg}, nil)
+	if len(rs) != 1 || rs[0].Selected || len(rs[0].Items) != 1 {
+		t.Fatalf("extreme items must be listed and never preselected: %+v", rs)
+	}
+	f.eng.Extreme = true
+	rs = f.eng.Scan(context.Background(), []*catalog.Target{tg}, nil)
+	if !rs[0].Selected {
+		t.Fatal("--extreme should preselect extreme items")
+	}
+	if ext := Extreme(rs); len(ext) != 1 {
+		t.Fatalf("Extreme(): %v", ext)
+	}
+
+	outs := f.eng.Clean(context.Background(), rs, false, nil)
+	if runs != 0 || outs[0].Status != "SKIPPED" {
+		t.Fatalf("unconfirmed extreme item ran: %+v", outs)
+	}
+	f.eng.ExtremeConfirmed = true
+	outs = f.eng.Clean(context.Background(), rs, false, nil)
+	if runs != 1 || outs[0].Status != "REMOVED" || len(got) != 1 || got[0].ID != "c1" {
+		t.Fatalf("confirmed run: %+v items=%v", outs, got)
+	}
+
+	// Nothing listed: nothing to show, whatever the size estimate says.
+	tg.List = func(context.Context, *catalog.Env) ([]catalog.Item, error) { return nil, nil }
+	if rs := f.eng.Scan(context.Background(), []*catalog.Target{tg}, nil); len(rs) != 0 {
+		t.Fatalf("empty list should hide the item: %+v", rs)
+	}
+}

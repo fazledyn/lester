@@ -43,6 +43,7 @@ type Result struct {
 	Bytes      int64           `json:"bytes"`                         // -1: unknown
 	Partial    bool            `json:"partial,omitempty"`
 	Candidates []Candidate     `json:"paths,omitempty"`
+	Items      []catalog.Item  `json:"items,omitempty"` // what cleaning removes, for confirmation (Target.List)
 	UsesCmd    bool            `json:"uses_command,omitempty"`
 	Running    []string        `json:"running,omitempty"`
 	Err        string          `json:"error,omitempty"`
@@ -54,8 +55,13 @@ type Engine struct {
 	Info       *platform.Info
 	Guard      *safety.Guard
 	Log        *oplog.Log
-	Aggressive bool          // preselect Moderate targets too
-	Timeout    time.Duration // per-target sizing limit
+	Aggressive bool // preselect Moderate targets too
+	Extreme    bool // preselect Extreme targets too (--extreme)
+	// ExtremeConfirmed must be set once the user has confirmed the Extreme
+	// items separately (or passed --extreme with --yes). Without it Clean
+	// skips them, whatever is selected.
+	ExtremeConfirmed bool
+	Timeout          time.Duration // per-target sizing limit
 	// Exec runs a command; replaceable in tests.
 	Exec func(ctx context.Context, argv ...string) (string, error)
 	// ExecUser runs a command as the user who invoked sudo (Unix).
@@ -128,9 +134,9 @@ func (e *Engine) execFor(t *catalog.Target) func(context.Context, ...string) (st
 	return e.Exec
 }
 
-func (e *Engine) env(t *catalog.Target, dry bool, cands []Candidate) *catalog.Env {
+func (e *Engine) env(t *catalog.Target, dry bool, cands []Candidate, items []catalog.Item) *catalog.Env {
 	return &catalog.Env{
-		Info: e.Info, Guard: e.Guard, DryRun: dry, Log: e.Log, Exec: e.execFor(t),
+		Info: e.Info, Guard: e.Guard, DryRun: dry, Log: e.Log, Exec: e.execFor(t), Items: items,
 		Remove: func(ctx context.Context) (int64, error) {
 			freed, errs, failed := e.removeCandidates(ctx, t, cands, dry)
 			if failed {
@@ -397,11 +403,21 @@ func (e *Engine) size(ctx context.Context, r *Result) {
 		return
 	}
 	if t.Size != nil {
-		n, err := t.Size(ctx, e.env(t, true, r.Candidates))
+		n, err := t.Size(ctx, e.env(t, true, r.Candidates, nil))
 		if err != nil {
 			r.Err = err.Error()
 		}
 		r.Bytes = n
+		if t.List != nil && err == nil {
+			items, err := t.List(ctx, e.env(t, true, nil, nil))
+			if err != nil {
+				r.Err = err.Error()
+			}
+			r.Items = items
+			if len(items) == 0 {
+				r.Bytes = 0 // nothing to remove, whatever the estimate says
+			}
+		}
 		return
 	}
 	opts := fsutil.SizeOpts{OlderThan: t.OlderThan}
@@ -426,7 +442,8 @@ func (e *Engine) size(ctx context.Context, r *Result) {
 
 func (e *Engine) preselect(r *Result) bool {
 	t := r.Target
-	if !t.Preselected(e.Aggressive) || r.Err != "" || len(r.Running) > 0 {
+	want := t.Preselected(e.Aggressive) || (e.Extreme && t.Risk == catalog.Extreme && !t.Hint)
+	if !want || r.Err != "" || len(r.Running) > 0 {
 		return false
 	}
 	if t.Root && !e.Info.IsElevated {

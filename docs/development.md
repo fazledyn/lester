@@ -99,6 +99,11 @@ Do not weaken any of these without a discussion.
    - Broad "everything else" targets (`Generic`) and outer targets never take a folder that belongs to another target. This holds even when that target was filtered out by `--only`, `--category` or `disabled_targets`.
    - `cleaner.Engine.Claim` holds every target for the machine.
 6. **Running apps.** Targets that list `Processes` are left unselected while those processes run.
+7. **Extreme items need their own confirmation.**
+   - `Risk: Extreme` items remove things that are not caches: Docker's whole build cache, and stopped containers with their logs.
+   - `cleaner.Engine.Clean` skips them (`SKIPPED`, "extreme item not confirmed") unless `ExtremeConfirmed` is set.
+   - The TUI sets it on the Extreme page that follows Review; the plain CLI sets it after a second y/N prompt, or for `--yes` only when `--extreme` is given too.
+   - Targets with a `List` func show every entry (each container) on that page, and their `Run` acts only on those confirmed entries (`Env.Items`), never on whatever exists at run time.
 
 ### Rules for AI agents working here
 
@@ -117,6 +122,7 @@ Do not weaken any of these without a discussion.
   - `Safe` is preselected.
   - `Moderate` is preselected only with `--aggressive` or `preselect = ["safe","moderate"]`.
   - `Advanced` is never preselected.
+  - `Extreme` is preselected only with `--extreme`, and always needs the separate confirmation (Safety rule 7).
 - Flags:
   - `Root`: needs admin rights.
   - `Hint`: shown, never cleaned.

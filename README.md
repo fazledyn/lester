@@ -41,6 +41,7 @@ Run `lester` with no arguments to open the interactive menu.
 lester clean --dry-run          # preview what can be cleaned
 lester clean                    # choose items, review, then delete
 lester clean --all-safe --yes   # clean every Safe item without prompting
+lester clean --extreme          # also Docker's whole build cache and stopped containers (confirmed separately)
 lester targets                  # everything Lester can clean on this machine
 
 lester analyze                  # your home folder

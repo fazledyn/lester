@@ -169,3 +169,62 @@ func TestDockerEstimates(t *testing.T) {
 		t.Fatalf("buildx total: %d", n)
 	}
 }
+
+func TestDockerStopped(t *testing.T) {
+	const a = "aaaaaaaaaaaa1111111111111111111111111111111111111111111111111111"
+	const b = "bbbbbbbbbbbb2222222222222222222222222222222222222222222222222222"
+	var cmds []string
+	removed := false
+	e := &Env{Exec: func(_ Ctx, argv ...string) (string, error) {
+		cmds = append(cmds, strings.Join(argv, " "))
+		switch strings.Join(argv[:3], " ") {
+		case "docker system df":
+			if removed {
+				return "Containers\t100MB (10%)\n", nil
+			}
+			return "Containers\t300MB (30%)\nBuild Cache\t2GB\n", nil
+		case "docker ps -a":
+			return a + "\tweb\tnginx:latest\tExited (0) 3 days ago\n" +
+				"-f\tevil\tx\ty\n" + // never trusted as an ID
+				b + "\tjob\talpine\tCreated\n", nil
+		case "docker rm --":
+			removed = true
+		}
+		return "", nil
+	}}
+	ctx := context.Background()
+	items, err := dockerStoppedList(ctx, e)
+	if err != nil || len(items) != 2 || items[0].ID != a || !strings.Contains(items[0].Label, "web") || !strings.Contains(items[0].Label, "nginx:latest") {
+		t.Fatalf("list: %v %+v", err, items)
+	}
+	if n, _ := dockerBuildCacheSize(ctx, e); n != 2_000_000_000 {
+		t.Fatalf("build cache size %d", n)
+	}
+
+	// Dry run: the estimate, and nothing removed.
+	e.DryRun, e.Items, cmds = true, items, nil
+	if n, _ := dockerRemoveStopped(ctx, e); n != 300_000_000 || strings.Contains(strings.Join(cmds, "|"), "docker rm") {
+		t.Fatalf("dry run: %d %v", n, cmds)
+	}
+
+	// Only the confirmed containers are removed; bogus IDs never reach docker.
+	e.DryRun, e.Items, cmds = false, []Item{items[0], {ID: "--force", Label: "x"}}, nil
+	n, err := dockerRemoveStopped(ctx, e)
+	if err != nil || n != 200_000_000 {
+		t.Fatalf("remove: %d %v", n, err)
+	}
+	var rm []string
+	for _, c := range cmds {
+		if strings.HasPrefix(c, "docker rm") {
+			rm = append(rm, c)
+		}
+	}
+	if len(rm) != 1 || rm[0] != "docker rm -- "+a {
+		t.Fatalf("rm commands: %v", rm)
+	}
+	if e.Items = nil; true {
+		if n, _ := dockerRemoveStopped(ctx, e); n != 0 {
+			t.Fatal("nothing confirmed must remove nothing")
+		}
+	}
+}
