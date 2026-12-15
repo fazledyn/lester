@@ -38,11 +38,3 @@ Pre-releases use a suffix, `X.Y.Z-rc.N` (e.g. `0.2.0-rc.1`). GoReleaser marks th
 2. **Never move, re-use or delete a tag that was pushed**, even when its release failed. Fix the problem, then bump the patch version and tag again.
 3. **Tags are annotated and start with `v`.** No other tag formats; the workflow triggers on `v*`.
 4. **Between releases, `VERSION` keeps the last released version.** There is no `-dev` suffix in the file. Development builds are recognisable by their commit.
-
-## History
-
-| Tag | Outcome |
-|---|---|
-| `v0.1.0` | Release run failed: tests failed on Windows. No release. The tag is kept, per rule 2. |
-| `v0.1.1` | Draft built with `.tar.gz` and `.zip` archives. The draft was deleted when we switched to bare binaries. The tag is kept. |
-| `v0.1.2` | First release with bare binaries named `lester-<os>-<arch>`. |

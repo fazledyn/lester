@@ -153,7 +153,7 @@ Do not weaken any of these without a discussion.
 
 - **macOS TCC.** Reading Trash and some Library folders needs Full Disk Access; Lester reports that as advice. `/tmp` and `/var` are links into `/private`.
 - **Windows hardlinks.** There are no cheap file IDs, so hardlinks are counted once per link. Sizes are high for pnpm stores and `WinSxS`. Tests expect this behaviour on Windows.
-- **Windows-only behaviour is untested by hand:** UAC elevation, the Recycle Bin API, and the Windows Update service stop and start. WSL has also not been tested by hand. The macOS sudo path was verified on a real machine (0.1.0 era).
+- **Windows-only behaviour is untested by hand:** UAC elevation, the Recycle Bin API, and the Windows Update service stop and start. WSL has also not been tested by hand. The macOS sudo path was verified on a real machine.
 - **WSL.** `/mnt/<drive>` is deny-listed with a "use lester.exe" message. Journald is skipped without systemd.
 - **Tests on Windows.** Tests that use Unix-style paths must `t.Skip` on Windows.
 
